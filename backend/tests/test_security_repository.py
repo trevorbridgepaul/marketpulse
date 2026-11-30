@@ -1,12 +1,26 @@
-"""PostgreSQL integration tests for get_security_by_symbol.
+"""PostgreSQL integration tests for get_security_by_symbol and
+create_security.
 
 Uses the existing `db_session` fixture (see test_database_constraints.py
 for that fixture's own isolation guarantees) -- no new session or
 transaction infrastructure is introduced here.
 """
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from app.models import Security
-from app.repositories.security_repository import get_security_by_symbol
+from app.repositories.security_repository import create_security, get_security_by_symbol
+
+
+def _constraint_name(error: IntegrityError) -> str | None:
+    """The actual PostgreSQL constraint name that caused this IntegrityError,
+    read from psycopg's diagnostics -- not inferred from the row we sent.
+    Duplicated from test_database_constraints.py's own helper of the same
+    name: two occurrences of a two-line helper doesn't yet justify a shared
+    module; revisit if a third file ever needs it.
+    """
+    return getattr(getattr(error.orig, "diag", None), "constraint_name", None)
 
 
 def test_get_security_by_symbol_finds_existing_security(db_session) -> None:
@@ -64,3 +78,41 @@ def test_get_security_by_symbol_uses_exact_case_sensitive_matching(db_session) -
 
     assert get_security_by_symbol(db_session, "AAPL") is not None
     assert get_security_by_symbol(db_session, "aapl") is None
+
+
+def test_create_security_inserts_successfully(db_session) -> None:
+    security = create_security(db_session, symbol="GOOG", name="Alphabet Inc.", exchange="NASDAQ")
+
+    assert security.symbol == "GOOG"
+    assert security.name == "Alphabet Inc."
+    assert security.exchange == "NASDAQ"
+
+
+def test_create_security_populates_database_generated_id(db_session) -> None:
+    security = create_security(db_session, symbol="GOOG", name="Alphabet Inc.", exchange="NASDAQ")
+
+    assert security.id is not None
+
+
+def test_create_security_does_not_commit(db_session) -> None:
+    """Same observable pattern as the get_security_by_symbol transaction-
+    ownership test: a rollback issued right after the call must undo the
+    insert entirely, proving create_security never committed on the
+    caller's behalf.
+    """
+    create_security(db_session, symbol="GOOG", name="Alphabet Inc.", exchange="NASDAQ")
+
+    assert get_security_by_symbol(db_session, "GOOG") is not None
+
+    db_session.rollback()
+
+    assert get_security_by_symbol(db_session, "GOOG") is None
+
+
+def test_create_security_rejects_duplicate_symbol(db_session) -> None:
+    create_security(db_session, symbol="GOOG", name="Alphabet Inc.", exchange="NASDAQ")
+
+    with pytest.raises(IntegrityError) as excinfo, db_session.begin_nested():
+        create_security(db_session, symbol="GOOG", name="Alphabet Class A", exchange="NASDAQ")
+
+    assert _constraint_name(excinfo.value) == "uq_securities_symbol"
