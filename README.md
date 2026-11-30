@@ -17,36 +17,68 @@ PostgreSQL, React, and TypeScript.
 
 ## Current Status
 
-**Milestone 1 — Project Foundation** (in progress): backend and
-frontend scaffolding, local PostgreSQL infrastructure, and CI are in
-place. No market data ingestion, database schema, or analytics exist
-yet.
+**Milestone 1 — Project Foundation** (complete): backend and frontend
+scaffolding, local PostgreSQL infrastructure, and CI are in place.
+
+**Milestone 2 — Market Data Persistence** (in progress): the
+PostgreSQL schema, ORM models, database migrations, connection/session
+management, and an initial repository layer are implemented and
+verified against a real PostgreSQL database. Market data ingestion and
+any API surface for historical prices are not yet implemented, and the
+frontend does not yet communicate with the backend at all.
 
 ### Implemented
 
 - FastAPI backend with a `/health` endpoint and a pytest test suite
 - React + TypeScript + Vite frontend with a static landing page built
-  from a reusable `FeatureCard` component
+  from a reusable `FeatureCard` component. **The frontend does not yet
+  call the backend** — it makes no network requests today.
 - PostgreSQL 16 running locally via Docker Compose, with a named
-  volume for data persistence (no schema yet)
-- GitHub Actions CI running backend (Ruff, pytest) and frontend
-  (oxlint, Vitest, production build) checks on every push and pull
-  request targeting `main`
+  volume for data persistence
+- SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
+  daily OHLCV data, with the schema design documented in
+  [ADR 002](docs/decisions/002-market-data-schema.md)
+- Alembic database migrations, applied to both the development and a
+  dedicated test database via an explicit `-x target=dev|test`
+  selection (there is no default), with downgrades blocked outright
+  against the development target
+- SQLAlchemy engine and session management (`backend/app/database.py`),
+  where the caller — never the data-access layer — owns transaction
+  commit and rollback
+- An initial repository layer (`backend/app/repositories/`):
+  `get_security_by_symbol`, `create_security`, and
+  `get_daily_price_bars` — plain SQLAlchemy 2.x functions with no
+  business logic or HTTP concerns
+- PostgreSQL integration tests verifying that the database's own
+  constraints (uniqueness, foreign keys, OHLCV `CHECK` constraints) are
+  actually enforced, and that the repository functions behave
+  correctly against a real database, using an isolated transactional
+  test fixture that leaves no persisted rows behind
+- GitHub Actions CI: the backend job provisions a PostgreSQL service,
+  creates a dedicated test database, applies the Alembic migration to
+  it, then runs the full backend test suite against it; the frontend
+  job (oxlint, Vitest, production build) runs independently and in
+  parallel
 
 ### Planned (not yet implemented)
 
-- Alpaca API integration for historical and real-time market data
-- Database schema, SQLAlchemy models, and Alembic migrations
-- REST endpoints for querying historical prices
+- Alpaca API integration for historical and real-time market data —
+  no ingestion code exists yet
+- REST endpoints for querying historical prices — no API routes exist
+  yet
+- Idempotent re-ingestion via conditional upserts (`INSERT ... ON
+  CONFLICT ... DO UPDATE ... WHERE ...`), as designed in
+  [ADR 002](docs/decisions/002-market-data-schema.md) but not yet built
 - Real-time price streaming via WebSocket
 - Interactive charts and analytics in the frontend
+- Frontend integration with the backend
 
 See [docs/architecture.md](docs/architecture.md) for how these pieces
 are intended to fit together.
 
 ## Technology Stack
 
-- **Backend:** Python, FastAPI, Uvicorn
+- **Backend:** Python, FastAPI, Uvicorn, SQLAlchemy, Alembic
 - **Frontend:** React, TypeScript, Vite
 - **Database:** PostgreSQL
 - **Market Data (planned):** Alpaca API
@@ -65,8 +97,12 @@ are intended to fit together.
 
 MarketPulse runs as three independent local processes during
 development — PostgreSQL (in Docker), the FastAPI backend, and the
-Vite dev server. They do not currently communicate with each other;
-each is started and verified on its own.
+Vite dev server. The running FastAPI process and the Vite dev server
+do not currently communicate with each other. The backend's database
+layer (migrations, ORM models, and repository functions) does connect
+to and is verified against a real PostgreSQL database — but no HTTP
+route calls into that layer yet, so the running backend process itself
+still only serves `GET /health`.
 
 Clone the repository:
 
@@ -128,7 +164,34 @@ uvicorn app.main:app --reload
 
 Visit `http://127.0.0.1:8000/health`.
 
-Run tests:
+#### Database Migrations (Alembic)
+
+Schema changes are applied exclusively through Alembic, never through
+`Base.metadata.create_all()`. Every command requires an explicit
+`-x target=dev|test` argument — there is no default, so a migration
+can never run against the wrong database by omission.
+
+Apply the schema to your local development database:
+
+```bash
+alembic -x target=dev upgrade head
+```
+
+The backend test suite runs against a separate, dedicated test
+database, which must already exist before it can be migrated:
+
+```bash
+PGPASSWORD=<POSTGRES_PASSWORD> psql -h localhost -U <POSTGRES_USER> -d <POSTGRES_DB> \
+  -c "CREATE DATABASE <POSTGRES_DB>_test"
+alembic -x target=test upgrade head
+```
+
+(Substitute the values you set in `.env`.) Downgrades are blocked
+outright against `target=dev` — both from the command line and
+programmatically — and are only ever run against `target=test`, as a
+deliberate, occasional verification step rather than routine use.
+
+Run tests (requires the test database above to be migrated first):
 
 ```bash
 pytest
@@ -176,12 +239,17 @@ the same way CI does.
 
 ```
 marketpulse/
-├── backend/              # FastAPI application
+├── backend/                # FastAPI application
 │   ├── app/
-│   │   └── main.py        # App instance, /health route
-│   ├── tests/
+│   │   ├── main.py          # App instance, /health route
+│   │   ├── config.py        # Settings (env-driven database config)
+│   │   ├── database.py      # SQLAlchemy engine/session management
+│   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar)
+│   │   └── repositories/     # Database access functions
+│   ├── alembic/              # Database migrations
+│   ├── tests/                # pytest suite, incl. PostgreSQL integration tests
 │   └── pyproject.toml
-├── frontend/              # React + TypeScript + Vite application
+├── frontend/                # React + TypeScript + Vite application
 │   ├── src/
 │   │   ├── App.tsx
 │   │   └── components/
@@ -189,7 +257,7 @@ marketpulse/
 ├── docs/
 │   ├── architecture.md
 │   └── decisions/
-├── docker-compose.yml     # Local PostgreSQL
+├── docker-compose.yml       # Local PostgreSQL
 ├── .env.example
 └── .github/workflows/ci.yml
 ```
