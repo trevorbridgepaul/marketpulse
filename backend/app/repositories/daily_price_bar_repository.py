@@ -1,7 +1,10 @@
 from collections.abc import Sequence
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import select
+import sqlalchemy as sa
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.models import DailyPriceBar
@@ -35,3 +38,77 @@ def get_daily_price_bars(
         .order_by(DailyPriceBar.session_date)
     )
     return session.scalars(statement).all()
+
+
+def upsert_daily_price_bar(
+    session: Session,
+    *,
+    security_id: int,
+    session_date: date,
+    open: Decimal,
+    high: Decimal,
+    low: Decimal,
+    close: Decimal,
+    volume: int,
+) -> DailyPriceBar | None:
+    """Idempotently insert or correct one daily price bar.
+
+    INSERT ... ON CONFLICT (security_id, session_date) DO UPDATE ...
+    WHERE <mutable column> IS DISTINCT FROM EXCLUDED.<column> (for any of
+    open/high/low/close/volume), per ADR 002. A retry with identical
+    values is a true no-op: the UPDATE branch never executes, updated_at
+    is left completely untouched, and this function returns None so the
+    caller can distinguish "nothing changed" from "a row now exists with
+    these values" (insert and update both return the ORM entity).
+
+    data_provider/feed are hardcoded to "alpaca"/"iex" -- the only values
+    the table's CHECK constraints currently allow; see ADR 002's Known
+    Limitation #4 for what changing that would actually require.
+
+    id, security_id, session_date, and created_at are never written by
+    the UPDATE branch -- only open, high, low, close, volume, and
+    updated_at are.
+
+    Never commits or rolls back; transaction ownership stays entirely
+    with the caller.
+    """
+    insert_statement = pg_insert(DailyPriceBar).values(
+        security_id=security_id,
+        session_date=session_date,
+        open=open,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
+        data_provider="alpaca",
+        feed="iex",
+    )
+    excluded = insert_statement.excluded
+    upsert_statement = insert_statement.on_conflict_do_update(
+        constraint="uq_daily_price_bars_security_session",
+        set_={
+            "open": excluded.open,
+            "high": excluded.high,
+            "low": excluded.low,
+            "close": excluded.close,
+            "volume": excluded.volume,
+            "updated_at": func.now(),
+        },
+        where=sa.or_(
+            DailyPriceBar.open.is_distinct_from(excluded.open),
+            DailyPriceBar.high.is_distinct_from(excluded.high),
+            DailyPriceBar.low.is_distinct_from(excluded.low),
+            DailyPriceBar.close.is_distinct_from(excluded.close),
+            DailyPriceBar.volume.is_distinct_from(excluded.volume),
+        ),
+    ).returning(DailyPriceBar)
+
+    # populate_existing: if this Session already holds a DailyPriceBar
+    # object for this row's identity (e.g. returned by an earlier call in
+    # this same unit of work), the ORM's default load behavior leaves that
+    # already-loaded object's attributes untouched rather than overwriting
+    # them with this fresh row -- silently returning stale data on a real
+    # update. populate_existing=True forces the identity-mapped object to
+    # be refreshed from this statement's result instead.
+    rows = session.scalars(upsert_statement, execution_options={"populate_existing": True})
+    return rows.one_or_none()
