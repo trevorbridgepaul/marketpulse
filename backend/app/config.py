@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     postgres_host: str = "localhost"
     postgres_port: int = 5432
 
+    alpaca_api_key_id: str | None = None
+    alpaca_api_secret_key: SecretStr | None = None
+    alpaca_base_url: str = "https://data.alpaca.markets"
+
     @property
     def database_url(self) -> URL:
         return URL.create(
