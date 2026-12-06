@@ -15,13 +15,22 @@ directly to PostgreSQL and are verified by integration tests run
 against a real PostgreSQL database — but no HTTP route calls into
 that layer yet, so the running FastAPI process itself still only
 serves `GET /health`. The frontend still makes no network calls at
-all, and no Alpaca integration exists.
+all.
+
+A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
+can register securities and run historical ingestion against the local
+development database through the provider client, transformation
+layer, and ingestion service described below. This path is implemented
+and tested end to end, but has not yet been exercised against the real
+Alpaca API, and nothing about it is reachable through the FastAPI
+backend or the frontend.
 
 ```mermaid
 graph LR
     subgraph Running Today
         FE["React + TypeScript Frontend<br/>(static landing page)"]
         BE["FastAPI Backend<br/>(GET /health only)"]
+        CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars)"]
     end
 
@@ -29,7 +38,8 @@ graph LR
 
     FE -.->|planned: REST over HTTP| BE
     BE -->|SQLAlchemy, via repositories and Alembic -- not yet behind any route| DB
-    BE -.->|planned: historical + real-time fetch| ALPACA
+    CLI -->|via the ingestion service and repository layer| DB
+    CLI -->|historical daily bars -- implemented, not yet exercised against the real API| ALPACA
 ```
 
 ## Currently Implemented Components
@@ -57,10 +67,33 @@ graph LR
   `session_scope`/`get_session` contract in which the caller — never
   the data-access layer — owns transaction commit and rollback.
 - **Repository layer** (`backend/app/repositories/`):
-  `get_security_by_symbol`, `create_security`, and
-  `get_daily_price_bars` — plain SQLAlchemy 2.x functions with no
-  business logic or HTTP concerns. No route or service calls these
-  yet; they are exercised directly by the integration test suite.
+  `get_security_by_symbol`, `create_security`, `get_daily_price_bars`,
+  and `upsert_daily_price_bar` — plain SQLAlchemy 2.x functions with no
+  business logic or HTTP concerns. No route calls these yet; they are
+  exercised by the integration test suite and composed by the
+  ingestion service below.
+- **Alpaca provider client** (`backend/app/providers/alpaca_client.py`):
+  `AlpacaBarsClient` — historical daily stock bars, with complete
+  pagination, cycle/max-page safeguards, and bounded retry with backoff
+  for transient HTTP and transport failures. Tested entirely with
+  `httpx.MockTransport`; no real network call has been made yet.
+- **Market-data transformation** (`backend/app/market_data/daily_bar.py`):
+  `transform_daily_bar` converts one provider bar into a validated,
+  database-ready `ValidatedDailyBar` — correct `Decimal` precision,
+  `NUMERIC(12,4)` fit, OHLCV sanity, and New York trading-session date
+  derivation — rejecting invalid data outright rather than silently
+  rounding, clamping, or skipping it.
+- **Ingestion service** (`backend/app/services/ingestion_service.py`):
+  `ingest_daily_bars` composes the provider client, the transformation
+  layer, and the repository layer to fetch, validate, and persist a
+  security's complete daily-bar history for a date range. Never
+  commits or rolls back itself — the caller owns the transaction.
+- **Local CLI** (`backend/scripts/market_data_cli.py`): explicit
+  security registration and controlled historical ingestion against
+  the local development database only, with a rollback-based
+  `--dry-run` mode and layered checks against targeting the wrong
+  database (name, host, port, and a live `current_database()`
+  confirmation).
 - **CI** (`.github/workflows/ci.yml`): the backend job provisions a
   PostgreSQL service container, creates a dedicated test database,
   applies the Alembic migration to it, and runs the full backend test
@@ -74,34 +107,46 @@ As real functionality is added, backend code is organized into layers
 
 - **`routes/`** — HTTP request/response handling only: parsing input,
   returning status codes, no business logic. *Not yet created.*
-- **`services/`** — business logic (e.g., "get historical prices,
-  fetching from the provider if not already stored"). *Not yet
-  created.*
+- **`services/`** — business logic. *Implemented:* `ingest_daily_bars`
+  (`backend/app/services/ingestion_service.py`), composing the
+  provider client, transformation layer, and repository layer. No
+  route calls it yet; it is exercised by its own tests and by
+  `backend/scripts/market_data_cli.py`.
 - **`repositories/`** — database access via SQLAlchemy; no business
-  logic, no HTTP concerns. *Started:* `get_security_by_symbol`,
-  `create_security`, `get_daily_price_bars`.
+  logic, no HTTP concerns. *Implemented:* `get_security_by_symbol`,
+  `create_security`, `get_daily_price_bars`, `upsert_daily_price_bar`.
 - **`providers/`** — external API integration (Alpaca), isolated
-  behind an interface so it can be mocked in tests. *Not yet created.*
+  behind an interface so it can be mocked in tests. *Implemented:*
+  `AlpacaBarsClient`. Not yet exercised against the real Alpaca API.
+- **`market_data/`** — provider-independent validation and
+  transformation. *Implemented:* `transform_daily_bar`.
 
-## Planned Ingestion Flow
+## Ingestion Flow
 
-Once implemented, a historical price request is expected to flow as:
+A historical price request flows as:
 
-1. Frontend calls a REST endpoint on the FastAPI backend.
+1. Frontend calls a REST endpoint on the FastAPI backend. *Not yet
+   built — no route exists.*
 2. The route delegates to a service, which checks the repository
-   layer for existing data in PostgreSQL.
+   layer for existing data in PostgreSQL. *The service itself
+   (`ingest_daily_bars`) is implemented and tested; no route delegates
+   to it yet. Today it is only called directly by
+   `backend/scripts/market_data_cli.py`.*
 3. For missing data, the service calls the Alpaca provider client,
    normalizes the response, and persists it via the repository.
-4. The response is returned to the frontend as validated JSON.
+   *Implemented and tested end to end — not yet exercised against the
+   real Alpaca API.*
+4. The response is returned to the frontend as validated JSON. *Not
+   yet built.*
 
 The record identity model, handling of adjusted vs. unadjusted prices,
 duplicate and correction handling, and the idempotent-upsert strategy
 for re-ingestion were resolved in
-[ADR 002](decisions/002-market-data-schema.md) and are reflected in
-the current schema and ORM models. What remains unimplemented is the
-flow itself: no route, service, or Alpaca provider client exists yet,
-and the conditional-upsert behavior ADR 002 specifies has not been
-written.
+[ADR 002](decisions/002-market-data-schema.md) and are implemented as
+designed. What remains unimplemented is exposing this flow through a
+REST route and the frontend — the ingestion logic itself (steps 2–3)
+is implemented, tested, and reachable today only through the CLI, not
+through any running server process.
 
 ## Testing Strategy
 
