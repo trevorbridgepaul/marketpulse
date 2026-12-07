@@ -20,11 +20,15 @@ PostgreSQL, React, and TypeScript.
 **Milestone 1 — Project Foundation** (complete): backend and frontend
 scaffolding, local PostgreSQL infrastructure, and CI are in place.
 
-**Milestone 2 — Market Data Persistence** (in progress): the
+**Milestone 2 — Market Data Persistence & Ingestion** (in progress): the
 PostgreSQL schema, ORM models, database migrations, connection/session
-management, and an initial repository layer are implemented and
-verified against a real PostgreSQL database. Market data ingestion and
-any API surface for historical prices are not yet implemented, and the
+management, and repository layer are implemented and verified against a
+real PostgreSQL database. A synchronous Alpaca Market Data API client, a
+provider-independent validation/transformation layer, an idempotent
+upsert-based ingestion service, and a local CLI for explicit security
+registration and controlled historical ingestion are all implemented and
+tested — but have not yet been exercised against the real Alpaca API (no
+live smoke test has been run). No REST API routes exist yet, and the
 frontend does not yet communicate with the backend at all.
 
 ### Implemented
@@ -45,15 +49,38 @@ frontend does not yet communicate with the backend at all.
 - SQLAlchemy engine and session management (`backend/app/database.py`),
   where the caller — never the data-access layer — owns transaction
   commit and rollback
-- An initial repository layer (`backend/app/repositories/`):
-  `get_security_by_symbol`, `create_security`, and
-  `get_daily_price_bars` — plain SQLAlchemy 2.x functions with no
-  business logic or HTTP concerns
+- A repository layer (`backend/app/repositories/`):
+  `get_security_by_symbol`, `create_security`, `get_daily_price_bars`,
+  and `upsert_daily_price_bar` (idempotent, conditional `INSERT ... ON
+  CONFLICT ... DO UPDATE ... WHERE ...`, per
+  [ADR 002](docs/decisions/002-market-data-schema.md)) — plain
+  SQLAlchemy 2.x functions with no business logic or HTTP concerns
 - PostgreSQL integration tests verifying that the database's own
   constraints (uniqueness, foreign keys, OHLCV `CHECK` constraints) are
   actually enforced, and that the repository functions behave
   correctly against a real database, using an isolated transactional
   test fixture that leaves no persisted rows behind
+- An Alpaca Market Data API client (`backend/app/providers/`): a
+  synchronous `httpx`-based client for historical daily stock bars,
+  with complete pagination, cycle/max-page safeguards, and bounded
+  retry with backoff for transient failures — tested entirely with
+  `httpx.MockTransport`, no real network calls in CI
+- A provider-independent validation/transformation layer
+  (`backend/app/market_data/`): converts one provider bar into a
+  validated, database-ready value (correct `Decimal` precision,
+  `NUMERIC(12,4)` fit, OHLCV sanity, New York trading-session date
+  derivation), rejecting invalid data outright rather than rounding,
+  clamping, or skipping it
+- A historical ingestion service (`backend/app/services/`): composes
+  the provider client, the transformation layer, and the repository
+  layer to fetch, validate, and persist a security's complete
+  daily-bar history for a date range, with an explicit, caller-owned
+  transaction boundary
+- A local CLI (`backend/scripts/market_data_cli.py`) for explicit
+  security registration and controlled historical ingestion against
+  the local development database only, including a rollback-based
+  `--dry-run` mode and layered safeguards against accidentally
+  targeting the wrong database
 - GitHub Actions CI: the backend job provisions a PostgreSQL service,
   creates a dedicated test database, applies the Alembic migration to
   it, then runs the full backend test suite against it; the frontend
@@ -62,16 +89,14 @@ frontend does not yet communicate with the backend at all.
 
 ### Planned (not yet implemented)
 
-- Alpaca API integration for historical and real-time market data —
-  no ingestion code exists yet
 - REST endpoints for querying historical prices — no API routes exist
   yet
-- Idempotent re-ingestion via conditional upserts (`INSERT ... ON
-  CONFLICT ... DO UPDATE ... WHERE ...`), as designed in
-  [ADR 002](docs/decisions/002-market-data-schema.md) but not yet built
 - Real-time price streaming via WebSocket
 - Interactive charts and analytics in the frontend
 - Frontend integration with the backend
+- A live Alpaca smoke test against real market data — not yet performed
+- Any production deployment, scheduler, or automated/background
+  ingestion — ingestion is triggered manually via the CLI only
 
 See [docs/architecture.md](docs/architecture.md) for how these pieces
 are intended to fit together.
