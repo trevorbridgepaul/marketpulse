@@ -1,5 +1,5 @@
-"""PostgreSQL integration tests for get_security_by_symbol and
-create_security.
+"""PostgreSQL integration tests for get_security_by_symbol, create_security,
+and list_securities.
 
 Uses the existing `db_session` fixture (see test_database_constraints.py
 for that fixture's own isolation guarantees) -- no new session or
@@ -10,7 +10,11 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app.models import Security
-from app.repositories.security_repository import create_security, get_security_by_symbol
+from app.repositories.security_repository import (
+    create_security,
+    get_security_by_symbol,
+    list_securities,
+)
 
 
 def _constraint_name(error: IntegrityError) -> str | None:
@@ -116,3 +120,31 @@ def test_create_security_rejects_duplicate_symbol(db_session) -> None:
         create_security(db_session, symbol="GOOG", name="Alphabet Class A", exchange="NASDAQ")
 
     assert _constraint_name(excinfo.value) == "uq_securities_symbol"
+
+
+def test_list_securities_returns_empty_sequence_for_empty_table(db_session) -> None:
+    assert list(list_securities(db_session)) == []
+
+
+def test_list_securities_returns_multiple_registered_securities(db_session) -> None:
+    aapl = Security(symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    msft = Security(symbol="MSFT", name="Microsoft Corp.", exchange="NASDAQ")
+    db_session.add_all([aapl, msft])
+    db_session.flush()
+
+    results = list_securities(db_session)
+
+    assert {security.symbol for security in results} == {"AAPL", "MSFT"}
+
+
+def test_list_securities_orders_alphabetically_by_symbol(db_session) -> None:
+    msft = Security(symbol="MSFT", name="Microsoft Corp.", exchange="NASDAQ")
+    aapl = Security(symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    goog = Security(symbol="GOOG", name="Alphabet Inc.", exchange="NASDAQ")
+    # Deliberately inserted out of alphabetical order.
+    db_session.add_all([msft, aapl, goog])
+    db_session.flush()
+
+    results = list_securities(db_session)
+
+    assert [security.symbol for security in results] == ["AAPL", "GOOG", "MSFT"]
