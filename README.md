@@ -28,15 +28,20 @@ provider-independent validation/transformation layer, an idempotent
 upsert-based ingestion service, and a local CLI for explicit security
 registration and controlled historical ingestion are all implemented and
 tested — but have not yet been exercised against the real Alpaca API (no
-live smoke test has been run). No REST API routes exist yet, and the
-frontend does not yet communicate with the backend at all.
+live smoke test has been run). Read-only REST endpoints expose the
+registered securities and their historical daily bars, and the React
+dashboard now calls them directly; real-time streaming and interactive
+charting are still planned.
 
 ### Implemented
 
-- FastAPI backend with a `/health` endpoint and a pytest test suite
-- React + TypeScript + Vite frontend with a static landing page built
-  from a reusable `FeatureCard` component. **The frontend does not yet
-  call the backend** — it makes no network requests today.
+- FastAPI backend with a `/health` endpoint, read-only `/api/v1/securities`
+  endpoints (list, get-by-symbol, daily-bars history), and a pytest test
+  suite
+- React + TypeScript + Vite frontend with a first dashboard shell:
+  selecting a registered security, choosing a date range, and viewing a
+  basic historical-price summary — fetched live from the backend above
+  through a typed API client and a Vite dev proxy (no charting yet)
 - PostgreSQL 16 running locally via Docker Compose, with a named
   volume for data persistence
 - SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
@@ -89,11 +94,11 @@ frontend does not yet communicate with the backend at all.
 
 ### Planned (not yet implemented)
 
-- REST endpoints for querying historical prices — no API routes exist
-  yet
 - Real-time price streaming via WebSocket
-- Interactive charts and analytics in the frontend
-- Frontend integration with the backend
+- Interactive charts (e.g. candlesticks) and technical-indicator analytics
+  in the frontend — the current dashboard shows a static placeholder where
+  the chart will go
+- Watchlists, portfolio analytics, and news
 - A live Alpaca smoke test against real market data — not yet performed
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only

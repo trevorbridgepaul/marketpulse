@@ -12,10 +12,13 @@ real, verified state of each component today; dashed arrows are
 
 The backend's repository layer and Alembic migrations connect
 directly to PostgreSQL and are verified by integration tests run
-against a real PostgreSQL database — but no HTTP route calls into
-that layer yet, so the running FastAPI process itself still only
-serves `GET /health`. The frontend still makes no network calls at
-all.
+against a real PostgreSQL database. Read-only `/api/v1/securities`
+routes now call into that layer to serve registered securities and
+their historical daily bars. The React frontend's dashboard shell
+calls those routes directly (through a typed API client and a Vite
+dev proxy) to let a user select a security, choose a date range, and
+see a basic price summary; charting and real-time streaming are still
+planned.
 
 A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
@@ -28,27 +31,32 @@ backend or the frontend.
 ```mermaid
 graph LR
     subgraph Running Today
-        FE["React + TypeScript Frontend<br/>(static landing page)"]
-        BE["FastAPI Backend<br/>(GET /health only)"]
+        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>basic summary -- no chart yet)"]
+        BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities)"]
         CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars)"]
     end
 
     ALPACA["Alpaca Market Data API"]
 
-    FE -.->|planned: REST over HTTP| BE
-    BE -->|SQLAlchemy, via repositories and Alembic -- not yet behind any route| DB
+    FE -->|REST over HTTP, via a Vite dev proxy| BE
+    BE -->|SQLAlchemy, via repositories and Alembic| DB
     CLI -->|via the ingestion service and repository layer| DB
     CLI -->|historical daily bars -- implemented, not yet exercised against the real API| ALPACA
 ```
 
 ## Currently Implemented Components
 
-- **FastAPI application** (`backend/app/main.py`): a single app
-  instance exposing `GET /health`. No route yet calls into the
-  repository layer described below.
-- **React frontend** (`frontend/src/`): a static landing page built
-  from a reusable `FeatureCard` component. It makes no network calls.
+- **FastAPI application** (`backend/app/main.py`, `backend/app/routes/`):
+  exposes `GET /health` and read-only `/api/v1/securities` routes (list,
+  get-by-symbol, daily-bars history) that call into the repository layer
+  described below.
+- **React frontend** (`frontend/src/`): a dashboard shell
+  (`AppShell`/`DashboardPage` and supporting components) that fetches
+  registered securities and historical daily bars from the routes above
+  through a typed API client (`frontend/src/api/`) and a Vite dev proxy for
+  `/api`. Selecting a security, choosing a date range, and a basic price
+  summary are implemented; charting is a static placeholder today.
 - **PostgreSQL** (`docker-compose.yml`): a local Postgres 16 container
   with a named volume for persistence.
 - **Database schema** (`backend/alembic/versions/`): one Alembic
@@ -69,9 +77,11 @@ graph LR
 - **Repository layer** (`backend/app/repositories/`):
   `get_security_by_symbol`, `create_security`, `get_daily_price_bars`,
   and `upsert_daily_price_bar` — plain SQLAlchemy 2.x functions with no
-  business logic or HTTP concerns. No route calls these yet; they are
-  exercised by the integration test suite and composed by the
-  ingestion service below.
+  business logic or HTTP concerns. The read-only `/api/v1/securities`
+  routes call `get_security_by_symbol`, `list_securities`, and
+  `get_daily_price_bars`; `create_security` and `upsert_daily_price_bar`
+  remain write-path functions reached only via the ingestion service and
+  CLI below, not any route.
 - **Alpaca provider client** (`backend/app/providers/alpaca_client.py`):
   `AlpacaBarsClient` — historical daily stock bars, with complete
   pagination, cycle/max-page safeguards, and bounded retry with backoff
@@ -106,7 +116,8 @@ As real functionality is added, backend code is organized into layers
 — created when the first feature needs them, not in advance:
 
 - **`routes/`** — HTTP request/response handling only: parsing input,
-  returning status codes, no business logic. *Not yet created.*
+  returning status codes, no business logic. *Implemented:* read-only
+  `/api/v1/securities` routes (`backend/app/routes/securities.py`).
 - **`services/`** — business logic. *Implemented:* `ingest_daily_bars`
   (`backend/app/services/ingestion_service.py`), composing the
   provider client, transformation layer, and repository layer. No

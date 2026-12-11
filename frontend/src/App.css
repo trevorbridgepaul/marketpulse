@@ -1,80 +1,196 @@
-.page {
+.app-shell {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 64px 24px;
-  text-align: center;
 }
 
-.hero {
-  max-width: 640px;
-  margin-bottom: 56px;
+.app-shell__header {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 20px 32px;
+  border-bottom: 1px solid var(--color-border);
 }
 
-.brand {
-  display: inline-block;
-  margin: 0 0 16px;
-  padding: 4px 14px;
-  border: 1px solid var(--color-accent);
-  border-radius: 999px;
-  color: var(--color-accent);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.hero h1 {
-  margin: 0 0 20px;
-  font-size: clamp(2rem, 4vw, 3rem);
-  font-weight: 600;
-  line-height: 1.15;
+.app-shell__brand {
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   color: var(--color-text);
 }
 
-.tagline {
-  margin: 0;
+.app-shell__section {
+  font-size: 0.8rem;
   color: var(--color-text-muted);
-  font-size: 1.125rem;
-  line-height: 1.6;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
 }
 
-.features {
+.app-shell__content {
+  flex: 1;
+  padding: 32px;
+}
+
+.dashboard {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: 280px 1fr;
   gap: 24px;
-  width: 100%;
-  max-width: 1040px;
+  max-width: 1200px;
+  margin: 0 auto;
 }
 
-@media (max-width: 860px) {
-  .features {
-    grid-template-columns: 1fr;
-  }
+.dashboard__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
 
-.feature-card {
+.dashboard__content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.security-selector,
+.date-range-controls {
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
   border-radius: 12px;
-  padding: 28px 24px;
-  text-align: left;
-  transition: border-color 0.2s ease;
+  padding: 20px;
 }
 
-.feature-card:hover {
-  border-color: var(--color-accent);
+.security-selector label,
+.date-field label {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  margin-bottom: 6px;
 }
 
-.feature-card h2 {
-  margin: 0 0 10px;
-  font-size: 1.25rem;
+.security-selector select,
+.date-field input {
+  width: 100%;
+  min-width: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.95rem;
+}
+
+.security-selector select:focus-visible,
+.date-field input:focus-visible,
+.date-range-controls button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.date-range-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.date-range-controls__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.date-range-controls button {
+  align-self: flex-start;
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.date-range-controls button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.date-range-controls__error {
+  color: var(--color-danger);
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+.data-status {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.data-status--error {
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+.price-summary {
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.price-summary h2 {
+  margin: 0 0 16px;
+  font-size: 1.5rem;
   color: var(--color-text);
 }
 
-.feature-card p {
-  margin: 0;
+.price-summary__name {
+  font-size: 1rem;
+  font-weight: 400;
   color: var(--color-text-muted);
-  line-height: 1.6;
+  margin-left: 10px;
+}
+
+.price-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+
+.price-summary__grid dt {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-text-muted);
+  margin-bottom: 4px;
+}
+
+.price-summary__grid dd {
+  margin: 0;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+
+.chart-placeholder {
+  border: 1px dashed var(--color-border);
+  border-radius: 12px;
+  min-height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+  font-size: 0.95rem;
+}
+
+@media (max-width: 860px) {
+  .dashboard {
+    grid-template-columns: 1fr;
+  }
 }
