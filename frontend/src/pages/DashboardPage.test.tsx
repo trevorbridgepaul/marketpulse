@@ -19,6 +19,25 @@ vi.mock('../api/marketDataApi', async (importOriginal) => {
   }
 })
 
+// jsdom has no real <canvas> 2D context or ResizeObserver, so the real
+// library can't initialize here regardless. This suite isn't testing the
+// chart's internals (see HistoricalPriceChart.test.tsx) -- it just needs
+// HistoricalPriceChart to mount without crashing when a success state with
+// bars is reached.
+vi.mock('lightweight-charts', () => ({
+  createChart: vi.fn(() => ({
+    addSeries: vi.fn(() => ({
+      setData: vi.fn(),
+      applyOptions: vi.fn(),
+    })),
+    subscribeCrosshairMove: vi.fn(),
+    unsubscribeCrosshairMove: vi.fn(),
+    timeScale: vi.fn(() => ({ fitContent: vi.fn() })),
+    remove: vi.fn(),
+  })),
+  LineSeries: { seriesType: 'Line' },
+}))
+
 const { ApiError } = await import('../api/marketDataApi')
 
 const AAPL: Security = { id: 1, symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', is_active: true }

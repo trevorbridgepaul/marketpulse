@@ -66,3 +66,13 @@ export function defaultDateRange(): { start: string; end: string } {
   const start = subtractCalendarDays(end, 29) // inclusive 30-day window
   return { start, end }
 }
+
+const MONTH_ABBREVIATIONS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+]
+
+/** "2026-12-04" -> "Dec 4, 2026", for human-readable display only. */
+export function formatReadoutDate(value: string): string {
+  const { year, month, day } = parseCalendarDate(value)
+  return `${MONTH_ABBREVIATIONS[month - 1]} ${day}, ${year}`
+}

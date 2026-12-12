@@ -2,10 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   defaultDateRange,
   formatCalendarDate,
+  formatReadoutDate,
   isValidCalendarDateString,
   subtractCalendarDays,
   todayAsCalendarDate,
 } from './calendarDate'
+
+describe('formatReadoutDate', () => {
+  it('formats a date with a short month name, no leading zero on the day', () => {
+    expect(formatReadoutDate('2026-12-04')).toBe('Dec 4, 2026')
+  })
+
+  it('formats a single-digit month and day correctly', () => {
+    expect(formatReadoutDate('2026-01-05')).toBe('Jan 5, 2026')
+  })
+})
 
 describe('isValidCalendarDateString', () => {
   it('accepts a valid leap day', () => {

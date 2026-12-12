@@ -110,6 +110,21 @@ are intended to fit together.
 
 - **Backend:** Python, FastAPI, Uvicorn, SQLAlchemy, Alembic
 - **Frontend:** React, TypeScript, Vite
+- **Charting:** [TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)
+  v5.4.0 (Apache License 2.0). Its required NOTICE text (from the
+  project's `NOTICE` file at that version, not included in the npm
+  package itself) is reproduced verbatim below:
+
+  ```
+  TradingView Lightweight Charts™
+  Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
+  ```
+
+  Its `attributionLogo` chart option is kept at its default (`true`) in
+  `frontend/src/components/HistoricalPriceChart.tsx` — per the library's
+  own published guidance, this satisfies the separate requirement to link
+  to <https://www.tradingview.com/> on any page shown to users. Do not
+  disable it without reproducing that link elsewhere on the page instead.
 - **Database:** PostgreSQL
 - **Market Data (planned):** Alpaca API
 - **Local Infrastructure:** Docker Compose

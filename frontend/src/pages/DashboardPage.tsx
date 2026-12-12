@@ -6,6 +6,7 @@ import SecuritySelector from '../components/SecuritySelector'
 import DateRangeControls from '../components/DateRangeControls'
 import DataStatus from '../components/DataStatus'
 import BasicPriceSummary from '../components/BasicPriceSummary'
+import HistoricalPriceChart from '../components/HistoricalPriceChart'
 
 type SecuritiesState =
   | { status: 'loading' }
@@ -196,7 +197,11 @@ function DashboardPage() {
           <BasicPriceSummary security={selectedSecurity} bars={barsState.bars} />
         )}
 
-        <div className="chart-placeholder">Historical price chart — coming soon</div>
+        {selectedSecurity && barsState.status === 'success' && barsState.bars.length > 0 ? (
+          <HistoricalPriceChart symbol={selectedSecurity.symbol} bars={barsState.bars} />
+        ) : (
+          <div className="chart-placeholder" aria-hidden="true" />
+        )}
       </section>
     </div>
   )

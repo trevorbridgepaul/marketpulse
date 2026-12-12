@@ -181,12 +181,27 @@
 .chart-placeholder {
   border: 1px dashed var(--color-border);
   border-radius: 12px;
-  min-height: 280px;
+  height: 320px;
+}
+
+.price-chart {
+  margin: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.price-chart__canvas {
+  width: 100%;
+  height: 320px;
+}
+
+.price-chart__readout {
+  margin: 0;
   color: var(--color-text-muted);
-  font-size: 0.95rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 860px) {
