@@ -28,15 +28,20 @@ provider-independent validation/transformation layer, an idempotent
 upsert-based ingestion service, and a local CLI for explicit security
 registration and controlled historical ingestion are all implemented and
 tested — but have not yet been exercised against the real Alpaca API (no
-live smoke test has been run). No REST API routes exist yet, and the
-frontend does not yet communicate with the backend at all.
+live smoke test has been run). Read-only REST endpoints expose the
+registered securities and their historical daily bars, and the React
+dashboard now calls them directly; real-time streaming and interactive
+charting are still planned.
 
 ### Implemented
 
-- FastAPI backend with a `/health` endpoint and a pytest test suite
-- React + TypeScript + Vite frontend with a static landing page built
-  from a reusable `FeatureCard` component. **The frontend does not yet
-  call the backend** — it makes no network requests today.
+- FastAPI backend with a `/health` endpoint, read-only `/api/v1/securities`
+  endpoints (list, get-by-symbol, daily-bars history), and a pytest test
+  suite
+- React + TypeScript + Vite frontend with a first dashboard shell:
+  selecting a registered security, choosing a date range, and viewing a
+  basic historical-price summary — fetched live from the backend above
+  through a typed API client and a Vite dev proxy (no charting yet)
 - PostgreSQL 16 running locally via Docker Compose, with a named
   volume for data persistence
 - SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
@@ -89,11 +94,11 @@ frontend does not yet communicate with the backend at all.
 
 ### Planned (not yet implemented)
 
-- REST endpoints for querying historical prices — no API routes exist
-  yet
 - Real-time price streaming via WebSocket
-- Interactive charts and analytics in the frontend
-- Frontend integration with the backend
+- Interactive charts (e.g. candlesticks) and technical-indicator analytics
+  in the frontend — the current dashboard shows a static placeholder where
+  the chart will go
+- Watchlists, portfolio analytics, and news
 - A live Alpaca smoke test against real market data — not yet performed
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only
@@ -105,6 +110,21 @@ are intended to fit together.
 
 - **Backend:** Python, FastAPI, Uvicorn, SQLAlchemy, Alembic
 - **Frontend:** React, TypeScript, Vite
+- **Charting:** [TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts)
+  v5.4.0 (Apache License 2.0). Its required NOTICE text (from the
+  project's `NOTICE` file at that version, not included in the npm
+  package itself) is reproduced verbatim below:
+
+  ```
+  TradingView Lightweight Charts™
+  Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
+  ```
+
+  Its `attributionLogo` chart option is kept at its default (`true`) in
+  `frontend/src/components/HistoricalPriceChart.tsx` — per the library's
+  own published guidance, this satisfies the separate requirement to link
+  to <https://www.tradingview.com/> on any page shown to users. Do not
+  disable it without reproducing that link elsewhere on the page instead.
 - **Database:** PostgreSQL
 - **Market Data (planned):** Alpaca API
 - **Local Infrastructure:** Docker Compose
@@ -122,12 +142,16 @@ are intended to fit together.
 
 MarketPulse runs as three independent local processes during
 development — PostgreSQL (in Docker), the FastAPI backend, and the
-Vite dev server. The running FastAPI process and the Vite dev server
-do not currently communicate with each other. The backend's database
-layer (migrations, ORM models, and repository functions) does connect
-to and is verified against a real PostgreSQL database — but no HTTP
-route calls into that layer yet, so the running backend process itself
-still only serves `GET /health`.
+Vite dev server. FastAPI serves `GET /health` and the read-only
+`/api/v1/securities` endpoints, querying PostgreSQL for stored market
+data. The Vite dev server proxies development `/api` requests to
+FastAPI at `http://127.0.0.1:8000`; through that proxy, React retrieves
+registered securities and their historical daily bars via the typed
+frontend API client, and the dashboard renders historical closing
+prices with TradingView Lightweight Charts. Historical data ingestion
+is performed separately, through the existing CLI
+(`backend/scripts/market_data_cli.py`) — browsing the dashboard never
+triggers Alpaca ingestion.
 
 Clone the repository:
 
@@ -277,7 +301,10 @@ marketpulse/
 ├── frontend/                # React + TypeScript + Vite application
 │   ├── src/
 │   │   ├── App.tsx
-│   │   └── components/
+│   │   ├── api/               # Typed API client and response validators
+│   │   ├── components/
+│   │   ├── lib/                # Calendar-date and price-formatting helpers
+│   │   └── pages/              # DashboardPage
 │   └── package.json
 ├── docs/
 │   ├── architecture.md

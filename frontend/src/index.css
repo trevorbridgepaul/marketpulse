@@ -5,6 +5,7 @@
   --color-text: #f5f7fa;
   --color-text-muted: #9aa5b8;
   --color-accent: #2dd4bf;
+  --color-danger: #f87171;
 
   color-scheme: dark;
   font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
