@@ -142,12 +142,16 @@ are intended to fit together.
 
 MarketPulse runs as three independent local processes during
 development — PostgreSQL (in Docker), the FastAPI backend, and the
-Vite dev server. The running FastAPI process and the Vite dev server
-do not currently communicate with each other. The backend's database
-layer (migrations, ORM models, and repository functions) does connect
-to and is verified against a real PostgreSQL database — but no HTTP
-route calls into that layer yet, so the running backend process itself
-still only serves `GET /health`.
+Vite dev server. FastAPI serves `GET /health` and the read-only
+`/api/v1/securities` endpoints, querying PostgreSQL for stored market
+data. The Vite dev server proxies development `/api` requests to
+FastAPI at `http://127.0.0.1:8000`; through that proxy, React retrieves
+registered securities and their historical daily bars via the typed
+frontend API client, and the dashboard renders historical closing
+prices with TradingView Lightweight Charts. Historical data ingestion
+is performed separately, through the existing CLI
+(`backend/scripts/market_data_cli.py`) — browsing the dashboard never
+triggers Alpaca ingestion.
 
 Clone the repository:
 
@@ -297,7 +301,10 @@ marketpulse/
 ├── frontend/                # React + TypeScript + Vite application
 │   ├── src/
 │   │   ├── App.tsx
-│   │   └── components/
+│   │   ├── api/               # Typed API client and response validators
+│   │   ├── components/
+│   │   ├── lib/                # Calendar-date and price-formatting helpers
+│   │   └── pages/              # DashboardPage
 │   └── package.json
 ├── docs/
 │   ├── architecture.md
