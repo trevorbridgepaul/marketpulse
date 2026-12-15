@@ -48,6 +48,7 @@ from typing import Self
 
 import pytest
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import OperationalError
 
 import scripts.market_data_cli as cli
 from app.market_data.daily_bar import DailyBarValidationError
@@ -777,6 +778,118 @@ def test_run_register_security_stops_before_any_session_work_if_preflight_fails(
 
     monkeypatch.setattr(cli, "run_database_preflight", _unsafe_preflight)
     monkeypatch.setattr(cli, "session_scope", _forbidden_session_scope)
+
+    args = cli.build_parser().parse_args(
+        ["register-security", "--symbol", "AAPL", "--name", "Apple Inc.", "--exchange", "NASDAQ"]
+    )
+    exit_code = cli.run_register_security(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Refusing to proceed: simulated unsafe database target" in captured.err
+
+
+# --- database connection failures (OperationalError/DBAPIError) ---
+
+
+def _simulated_connection_failure() -> OperationalError:
+    """A real sqlalchemy.exc.OperationalError, shaped like what a refused
+    connection actually raises -- never a real connection attempt."""
+    return OperationalError(
+        "SELECT 1", {}, Exception("simulated: could not connect to server")
+    )
+
+
+def test_run_register_security_reports_database_unreachable_without_raw_traceback(
+    monkeypatch, capsys
+) -> None:
+    def _unreachable_preflight():
+        raise _simulated_connection_failure()
+
+    def _forbidden_session_scope():
+        raise AssertionError("session_scope must not be called when the database is unreachable")
+
+    monkeypatch.setattr(cli, "run_database_preflight", _unreachable_preflight)
+    monkeypatch.setattr(cli, "session_scope", _forbidden_session_scope)
+
+    args = cli.build_parser().parse_args(
+        ["register-security", "--symbol", "AAPL", "--name", "Apple Inc.", "--exchange", "NASDAQ"]
+    )
+    exit_code = cli.run_register_security(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    # The real driver/statement text must never surface verbatim.
+    assert "simulated: could not connect" not in captured.err
+    assert "SELECT 1" not in captured.err
+
+
+def test_run_ingest_history_reports_database_unreachable_during_preflight(
+    monkeypatch, capsys
+) -> None:
+    def _unreachable_preflight():
+        raise _simulated_connection_failure()
+
+    def _forbidden_session_scope():
+        raise AssertionError("session_scope must not be called when the database is unreachable")
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError("AlpacaBarsClient must not be constructed when the database preflight fails")
+
+    monkeypatch.setattr(cli, "run_database_preflight", _unreachable_preflight)
+    monkeypatch.setattr(cli, "session_scope", _forbidden_session_scope)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+
+    args = cli.build_parser().parse_args(
+        ["ingest-history", "--symbol", "AAPL", "--start", "2026-01-01", "--end", "2026-01-31"]
+    )
+    exit_code = cli.run_ingest_history(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    assert "simulated: could not connect" not in captured.err
+
+
+def test_run_ingest_history_reports_database_unreachable_during_security_resolution(
+    monkeypatch, db_session, capsys
+) -> None:
+    def _unreachable_resolve(_session, _symbol):
+        raise _simulated_connection_failure()
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError(
+            "AlpacaBarsClient must not be constructed when security resolution fails"
+        )
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "resolve_security_id", _unreachable_resolve)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+
+    args = cli.build_parser().parse_args(
+        ["ingest-history", "--symbol", "AAPL", "--start", "2026-01-01", "--end", "2026-01-31"]
+    )
+    exit_code = cli.run_ingest_history(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    assert "simulated: could not connect" not in captured.err
+
+
+def test_existing_value_error_preflight_failure_message_still_reported_verbatim(
+    monkeypatch, capsys
+) -> None:
+    """Confirms the DBAPIError branch is additive -- the pre-existing,
+    already-safe ValueError/RuntimeError handling for our own controlled
+    messages (e.g. an unsafe database target) is unchanged."""
+
+    def _unsafe_preflight():
+        raise ValueError("simulated unsafe database target")
+
+    monkeypatch.setattr(cli, "run_database_preflight", _unsafe_preflight)
 
     args = cli.build_parser().parse_args(
         ["register-security", "--symbol", "AAPL", "--name", "Apple Inc.", "--exchange", "NASDAQ"]

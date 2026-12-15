@@ -20,7 +20,7 @@ from datetime import date
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import URL, Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -43,6 +43,14 @@ _EXPECTED_HOSTS = frozenset({"localhost", "127.0.0.1"})
 _EXPECTED_PORT = 5432
 _MAX_RANGE_DAYS = 90
 _REQUIRED_TABLES = ("securities", "daily_price_bars")
+
+# DBAPIError's own message can echo driver-level detail we don't control
+# (and don't want to trust) -- e.g. OperationalError on a refused
+# connection. Printed verbatim instead of this generic message, never.
+_DATABASE_UNREACHABLE_MESSAGE = (
+    "Refusing to proceed: could not reach the database "
+    "(is PostgreSQL running? try `docker compose up -d`)"
+)
 
 
 class SecurityConflictError(ValueError):
@@ -261,6 +269,9 @@ def run_register_security(args: argparse.Namespace) -> int:
     except (ValueError, RuntimeError) as exc:
         print(f"Refusing to proceed: {exc}", file=sys.stderr)
         return 1
+    except DBAPIError:
+        print(_DATABASE_UNREACHABLE_MESSAGE, file=sys.stderr)
+        return 1
 
     with session_scope() as session:
         try:
@@ -293,6 +304,9 @@ def run_ingest_history(args: argparse.Namespace) -> int:
     except (ValueError, RuntimeError) as exc:
         print(f"Refusing to proceed: {exc}", file=sys.stderr)
         return 1
+    except DBAPIError:
+        print(_DATABASE_UNREACHABLE_MESSAGE, file=sys.stderr)
+        return 1
 
     # Short-lived preflight Session: resolves security_id and closes
     # before any Alpaca request is made. The ingestion Session below is
@@ -303,6 +317,9 @@ def run_ingest_history(args: argparse.Namespace) -> int:
             security_id = resolve_security_id(preflight_session, symbol)
     except ValueError as exc:
         print(f"Refusing to proceed: {exc}", file=sys.stderr)
+        return 1
+    except DBAPIError:
+        print(_DATABASE_UNREACHABLE_MESSAGE, file=sys.stderr)
         return 1
 
     settings = get_settings()

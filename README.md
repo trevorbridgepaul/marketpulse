@@ -25,13 +25,18 @@ PostgreSQL schema, ORM models, database migrations, connection/session
 management, and repository layer are implemented and verified against a
 real PostgreSQL database. A synchronous Alpaca Market Data API client, a
 provider-independent validation/transformation layer, an idempotent
-upsert-based ingestion service, and a local CLI for explicit security
-registration and controlled historical ingestion are all implemented and
-tested — but have not yet been exercised against the real Alpaca API (no
-live smoke test has been run). Read-only REST endpoints expose the
-registered securities and their historical daily bars, and the React
-dashboard now calls them directly; real-time streaming and interactive
-charting are still planned.
+upsert-based ingestion service, a local CLI for explicit security
+registration and controlled historical ingestion, and a repeatable
+multi-symbol backfill runner built on top of that CLI are all
+implemented and tested. Live ingestion against the real Alpaca API has
+been verified end to end — see
+[Historical Market Data Ingestion](#historical-market-data-ingestion)
+below for specifics and for how to run it yourself; that verified
+history lives only in the local development database(s) it was
+actually run against, never in this repository. Read-only REST
+endpoints expose whatever securities and bars a given installation has
+actually ingested, and the React dashboard calls them directly;
+real-time streaming and interactive charting are still planned.
 
 ### Implemented
 
@@ -85,7 +90,13 @@ charting are still planned.
   security registration and controlled historical ingestion against
   the local development database only, including a rollback-based
   `--dry-run` mode and layered safeguards against accidentally
-  targeting the wrong database
+  targeting the wrong database — verified against the real Alpaca API
+- A repeatable backfill runner (`backend/scripts/backfill_runner.py`)
+  that orchestrates the CLI above across multiple symbols and date
+  ranges longer than its 90-day-per-call limit, with plan-only,
+  dry-run, and normal execution modes — see
+  [Historical Market Data Ingestion](#historical-market-data-ingestion)
+  below
 - GitHub Actions CI: the backend job provisions a PostgreSQL service,
   creates a dedicated test database, applies the Alembic migration to
   it, then runs the full backend test suite against it; the frontend
@@ -99,7 +110,6 @@ charting are still planned.
   in the frontend — the current dashboard shows a static placeholder where
   the chart will go
 - Watchlists, portfolio analytics, and news
-- A live Alpaca smoke test against real market data — not yet performed
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only
 
@@ -252,6 +262,122 @@ Run linting:
 ruff check .
 ```
 
+#### Historical Market Data Ingestion
+
+Historical daily bars are ingested explicitly, via
+`backend/scripts/market_data_cli.py` — never automatically, and never
+by browsing the dashboard. A fresh clone and migration starts with
+empty `securities` and `daily_price_bars` tables; nothing here is
+committed to Git, and no installation has any ingested data until
+these commands are run against it.
+
+**Register a security** (once per symbol, before ingesting its history):
+
+```bash
+python -m scripts.market_data_cli register-security \
+  --symbol AAPL --name "Apple Inc." --exchange NASDAQ
+```
+
+**Ingest its history for a date range** — at most 90 inclusive calendar
+days per call:
+
+```bash
+python -m scripts.market_data_cli ingest-history \
+  --symbol AAPL --start 2026-11-30 --end 2026-12-04
+```
+
+**Preview the same call without committing anything** — makes a real
+Alpaca request and runs the real SQL upserts, then rolls back:
+
+```bash
+python -m scripts.market_data_cli ingest-history \
+  --symbol AAPL --start 2026-11-30 --end 2026-12-04 --dry-run
+```
+
+Both commands run only against the local `marketpulse` development
+database (never `marketpulse_test`, never a non-local host) and refuse
+to proceed otherwise.
+
+**Verified live history on this project's own local development
+database** — this describes what has actually been run here, not
+something any fresh installation already has: an initial live request
+retrieved 5 real AAPL bars (Nov 30–Dec 4, 2026), with dry-run rollback
+and commit-then-idempotent-rerun both confirmed; a later backfill (see
+below) retrieved 62 additional AAPL bars (Sep 1–Nov 29, 2026), with a
+repeat of that backfill correctly reporting 0 written / 62 unchanged.
+That local database currently holds 67 AAPL bars spanning Sep 1–Dec 4,
+2026 as a result — a fresh installation holds none of this until it
+runs the same commands itself.
+
+##### Backfilling Multiple Symbols or Longer Ranges
+
+`backend/scripts/backfill_runner.py` orchestrates the CLI above across
+multiple symbols and date ranges longer than a single `ingest-history`
+call's 90-day limit, automatically splitting the requested range into
+contiguous, at-most-90-day chunks. It reuses `market_data_cli.py`
+unchanged — one real `ingest-history` subprocess call per symbol per
+chunk — rather than reimplementing any Alpaca request, validation, or
+database logic itself.
+
+Every requested symbol must already be registered (via
+`register-security`, above) before the runner will ingest anything —
+it never registers one automatically.
+
+**A. Plan-only** — prints the full symbol/chunk plan and the exact
+command for every operation; makes no database connection, no
+subprocess call, and no network request of any kind:
+
+```bash
+python -m scripts.backfill_runner \
+  --symbol AAPL --symbol MSFT --symbol NVDA --symbol SPY --symbol QQQ \
+  --start 2025-12-15 --end 2026-12-14 \
+  --plan-only
+```
+
+This plans 5 symbols × 5 chunks each = 25 operations for the one-year
+range above.
+
+**B. Dry-run** — a real Alpaca request and real SQL statements for the
+one planned chunk, rolled back instead of committed:
+
+```bash
+python -m scripts.backfill_runner \
+  --symbol AAPL --start 2026-11-30 --end 2026-12-04 --dry-run
+```
+
+(This particular range is already fully ingested on this project's own
+database, so running it is safe to try — it correctly reports 5 bars
+fetched, 0 written, 5 unchanged, rather than creating anything new.)
+
+**C. Normal mode** — the same one chunk, committed:
+
+```bash
+python -m scripts.backfill_runner \
+  --symbol AAPL --start 2026-11-30 --end 2026-12-04
+```
+
+As with the underlying CLI, a dry run's upserts still advance
+PostgreSQL's identity sequence for `daily_price_bars` even though the
+rows themselves are rolled back — the runner prints a reminder of this
+in its summary whenever `--dry-run` was used.
+
+**Behavior worth knowing before relying on it:**
+
+- Fails fast: the first chunk that fails stops the entire run
+  immediately — no further chunks or symbols are attempted.
+- Chunks already committed before a failure stay committed; a failure
+  never undoes earlier, successful work.
+- Rerunning the full plan is database-safe — the underlying upsert is
+  idempotent, so an already-ingested chunk reports as unchanged, not
+  duplicated — but it is **not** a no-op: every chunk, including ones
+  already ingested, still makes a real request to Alpaca. The runner
+  does not track progress between runs and does **not** automatically
+  resume from the last successful chunk — rerunning means rerunning
+  the whole plan from the start.
+- Plan-only mode never checks whether the requested symbols are
+  registered; that check only happens once real execution (dry-run or
+  normal) begins.
+
 ### Frontend (React + Vite)
 
 ```bash
@@ -296,6 +422,7 @@ marketpulse/
 │   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar)
 │   │   └── repositories/     # Database access functions
 │   ├── alembic/              # Database migrations
+│   ├── scripts/               # market_data_cli.py, backfill_runner.py
 │   ├── tests/                # pytest suite, incl. PostgreSQL integration tests
 │   └── pyproject.toml
 ├── frontend/                # React + TypeScript + Vite application
