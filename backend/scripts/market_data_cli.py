@@ -369,6 +369,14 @@ def run_ingest_history(args: argparse.Namespace) -> int:
     except IntegrityError as exc:
         print(f"Database write failed: {exc}", file=sys.stderr)
         return 1
+    except DBAPIError:
+        # Broader than IntegrityError above, so it must come after --
+        # IntegrityError is itself a DBAPIError subclass, and the more
+        # specific, more useful message must win for that case. This
+        # catches everything else DB-connection-related (e.g. a lost
+        # connection mid-ingestion), which IntegrityError does not.
+        print(_DATABASE_UNREACHABLE_MESSAGE, file=sys.stderr)
+        return 1
 
     print(format_result(result, dry_run=args.dry_run))
     return 0

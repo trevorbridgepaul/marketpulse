@@ -300,14 +300,18 @@ to proceed otherwise.
 
 **Verified live history on this project's own local development
 database** — this describes what has actually been run here, not
-something any fresh installation already has: an initial live request
+something any fresh installation already has, and reflects a
+progression rather than one single step: an initial live request
 retrieved 5 real AAPL bars (Nov 30–Dec 4, 2026), with dry-run rollback
-and commit-then-idempotent-rerun both confirmed; a later backfill (see
-below) retrieved 62 additional AAPL bars (Sep 1–Nov 29, 2026), with a
-repeat of that backfill correctly reporting 0 written / 62 unchanged.
-That local database currently holds 67 AAPL bars spanning Sep 1–Dec 4,
-2026 as a result — a fresh installation holds none of this until it
-runs the same commands itself.
+and commit-then-idempotent-rerun both confirmed; a later backfill
+expanded that to 67 AAPL bars (Sep 1–Dec 4, 2026), with a repeat of
+that backfill correctly reporting 0 written / 62 unchanged. A
+subsequent multi-security backfill then superseded both of those —
+see Verified Multi-Security Backfill, below, for the current state
+(251 bars per security across five securities, 1,255 total, spanning
+2025-12-15 through 2026-12-14) and the exact command and verification
+queries. A fresh installation holds none of this until it runs the
+same commands itself.
 
 ##### Backfilling Multiple Symbols or Longer Ranges
 

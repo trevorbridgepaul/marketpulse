@@ -48,7 +48,7 @@ from typing import Self
 
 import pytest
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 import scripts.market_data_cli as cli
 from app.market_data.daily_bar import DailyBarValidationError
@@ -877,6 +877,65 @@ def test_run_ingest_history_reports_database_unreachable_during_security_resolut
     assert exit_code == 1
     assert "could not reach the database" in captured.err
     assert "simulated: could not connect" not in captured.err
+
+
+def test_run_ingest_history_reports_database_unreachable_during_ingestion_execution(
+    monkeypatch, db_session, capsys
+) -> None:
+    """A connection lost mid-perform_ingestion (after both preflight
+    checks already passed) must still produce the safe, credential-free
+    message -- not a raw traceback with the driver/SQL text in it."""
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    def _unreachable_perform_ingestion(*_args, **_kwargs):
+        raise _simulated_connection_failure()
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    fake_client = _FakeDailyBarSource(bars=[_alpaca_bar(date(2026, 1, 5))])
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    monkeypatch.setattr(cli, "perform_ingestion", _unreachable_perform_ingestion)
+
+    args = cli.build_parser().parse_args(
+        ["ingest-history", "--symbol", "AAPL", "--start", "2026-01-01", "--end", "2026-01-31"]
+    )
+    exit_code = cli.run_ingest_history(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    assert "simulated: could not connect" not in captured.err
+    assert "SELECT 1" not in captured.err
+
+
+def test_run_ingest_history_integrity_error_during_ingestion_still_reported_specifically(
+    monkeypatch, db_session, capsys
+) -> None:
+    """The new, broader DBAPIError handler must not swallow the existing,
+    more specific IntegrityError message -- IntegrityError is itself a
+    DBAPIError subclass, so clause ordering is what makes this work."""
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    def _failing_perform_ingestion(*_args, **_kwargs):
+        raise IntegrityError("simulated constraint violation", {}, Exception("simulated"))
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    fake_client = _FakeDailyBarSource(bars=[_alpaca_bar(date(2026, 1, 5))])
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    monkeypatch.setattr(cli, "perform_ingestion", _failing_perform_ingestion)
+
+    args = cli.build_parser().parse_args(
+        ["ingest-history", "--symbol", "AAPL", "--start", "2026-01-01", "--end", "2026-01-31"]
+    )
+    exit_code = cli.run_ingest_history(args)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Database write failed" in captured.err
+    assert "could not reach the database" not in captured.err
 
 
 def test_existing_value_error_preflight_failure_message_still_reported_verbatim(
