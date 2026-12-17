@@ -378,6 +378,61 @@ in its summary whenever `--dry-run` was used.
   registered; that check only happens once real execution (dry-run or
   normal) begins.
 
+##### Verified Multi-Security Backfill (2025-12-15 to 2026-12-14)
+
+The commands above have been run for real, for five securities across
+the full one-year range: **AAPL, MSFT, NVDA, SPY, QQQ**, each covering
+**2025-12-15 to 2026-12-14**.
+
+```bash
+python -m scripts.backfill_runner \
+  --symbol AAPL --symbol MSFT --symbol NVDA --symbol SPY --symbol QQQ \
+  --start 2025-12-15 --end 2026-12-14
+```
+
+All 25/25 planned operations (5 symbols × 5 chunks) completed
+successfully. The resulting local database holds exactly 251 daily
+bars per security (1,255 total), with zero duplicate
+`(security_id, session_date)` rows. Read-only queries to check this
+yourself:
+
+```sql
+-- Bars and date range per security
+SELECT s.symbol, count(b.id) AS bar_count,
+       min(b.session_date) AS earliest, max(b.session_date) AS latest
+FROM securities s LEFT JOIN daily_price_bars b ON b.security_id = s.id
+GROUP BY s.symbol ORDER BY s.symbol;
+
+-- Duplicate (security_id, session_date) rows -- should return none
+SELECT security_id, session_date, count(*)
+FROM daily_price_bars
+GROUP BY security_id, session_date HAVING count(*) > 1;
+
+-- Session dates not shared by all five securities -- should return none
+SELECT session_date, count(DISTINCT security_id) AS securities_with_bar
+FROM daily_price_bars
+GROUP BY session_date HAVING count(DISTINCT security_id) <> 5;
+```
+
+The third query confirms the five securities' session dates agree with
+*each other* exactly — it is **not** an audit against an official
+NYSE/NASDAQ trading calendar. It would not, for example, catch a
+session all five securities are genuinely missing in the same way, or
+independently confirm a given date is a real holiday rather than a
+coincidental gap; it only shows cross-security consistency, which is
+what was actually checked here.
+
+**This data exists only in the local PostgreSQL volume where these
+commands were run.** It is not committed to Git and will not appear on
+a fresh clone — a new installation starts with empty `securities` and
+`daily_price_bars` tables, same as described above, regardless of this
+history.
+
+The dashboard (unmodified — no API or frontend changes were needed)
+was manually tested against this full five-security, one-year dataset
+across 12 integration checks (security selection, date-range changes,
+chart rendering, and related flows).
+
 ### Frontend (React + Vite)
 
 ```bash
