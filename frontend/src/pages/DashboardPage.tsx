@@ -6,6 +6,7 @@ import SecuritySelector from '../components/SecuritySelector'
 import DateRangeControls from '../components/DateRangeControls'
 import DataStatus from '../components/DataStatus'
 import BasicPriceSummary from '../components/BasicPriceSummary'
+import PerformanceMetrics from '../components/PerformanceMetrics'
 import HistoricalPriceChart from '../components/HistoricalPriceChart'
 
 type SecuritiesState =
@@ -195,6 +196,10 @@ function DashboardPage() {
         )}
         {selectedSecurity && barsState.status === 'success' && barsState.bars.length > 0 && (
           <BasicPriceSummary security={selectedSecurity} bars={barsState.bars} />
+        )}
+
+        {selectedSecurity && barsState.status === 'success' && barsState.bars.length > 0 && (
+          <PerformanceMetrics bars={barsState.bars} />
         )}
 
         {selectedSecurity && barsState.status === 'success' && barsState.bars.length > 0 ? (
