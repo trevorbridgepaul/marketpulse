@@ -86,6 +86,40 @@ describe('PerformanceMetrics', () => {
     expect(periodReturnValue).toHaveClass('performance-metrics__value--neutral')
   })
 
+  it('keeps the negative/danger tone for a sub-cent negative change whose percentage rounds to 0.00%', () => {
+    // previousClose=100.0000, latestClose=99.9999: the dollar change is a
+    // genuinely negative -0.0001, but the true percent change (-0.0001%)
+    // rounds to 0.00 at 2 decimals. The percent must not show a signed
+    // "-0.00%" -- that would misrepresent a value that rounds to exactly
+    // zero -- but the combined cell's tone still follows the (unrounded)
+    // dollar amount, which is genuinely negative.
+    const bars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '99.9999' }),
+    ]
+
+    render(<PerformanceMetrics bars={bars} />)
+
+    const dailyChangeValue = screen.getByText('Daily Change').nextElementSibling
+    expect(dailyChangeValue).toHaveTextContent('-$0.0001 (0.00%)')
+    expect(dailyChangeValue).not.toHaveTextContent('-0.00%')
+    expect(dailyChangeValue).toHaveClass('performance-metrics__value--negative')
+  })
+
+  it('keeps the positive/accent tone for a sub-cent positive change whose percentage rounds to 0.00%', () => {
+    const bars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '100.0001' }),
+    ]
+
+    render(<PerformanceMetrics bars={bars} />)
+
+    const dailyChangeValue = screen.getByText('Daily Change').nextElementSibling
+    expect(dailyChangeValue).toHaveTextContent('+$0.0001 (0.00%)')
+    expect(dailyChangeValue).not.toHaveTextContent('+0.00%')
+    expect(dailyChangeValue).toHaveClass('performance-metrics__value--positive')
+  })
+
   it('formats period high and low to exactly four decimal places with a dollar sign', () => {
     const bars = [
       makeBar({ session_date: '2026-01-05', close: '100.0000', high: '110.0000', low: '95.0000' }),

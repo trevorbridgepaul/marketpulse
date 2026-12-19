@@ -17,8 +17,12 @@ routes now call into that layer to serve registered securities and
 their historical daily bars. The React frontend's dashboard shell
 calls those routes directly (through a typed API client and a Vite
 dev proxy) to let a user select a security, choose a date range, and
-see a basic price summary; charting and real-time streaming are still
-planned.
+see a basic price summary, an interactive historical price chart
+(`HistoricalPriceChart`), and a performance metrics panel
+(`PerformanceMetrics`) — the metrics are computed client-side, in
+pure TypeScript, from the same daily-bars response already fetched
+for the chart, so no additional API requests or backend analytics
+endpoints exist for them; real-time streaming is still planned.
 
 A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
@@ -31,7 +35,7 @@ backend or the frontend.
 ```mermaid
 graph LR
     subgraph Running Today
-        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>basic summary -- no chart yet)"]
+        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics)"]
         BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities)"]
         CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars)"]
@@ -55,8 +59,19 @@ graph LR
   (`AppShell`/`DashboardPage` and supporting components) that fetches
   registered securities and historical daily bars from the routes above
   through a typed API client (`frontend/src/api/`) and a Vite dev proxy for
-  `/api`. Selecting a security, choosing a date range, and a basic price
-  summary are implemented; charting is a static placeholder today.
+  `/api`. Selecting a security, choosing a date range, a basic price
+  summary, an interactive historical price chart (`HistoricalPriceChart`,
+  TradingView Lightweight Charts), and a performance metrics panel
+  (`PerformanceMetrics`) are all implemented. `DashboardPage` owns all
+  fetching and state, including stale-response protection (an
+  `AbortController` plus a per-effect `active` flag, so a response for a
+  superseded security or date range is never shown); the chart and the
+  metrics panel are both pure, prop-driven consumers of that same fetched
+  `DailyBar[]` array, so neither issues its own requests. The metrics
+  themselves (`frontend/src/lib/performanceMetrics.ts`) are pure
+  TypeScript using scaled `bigint` fixed-point arithmetic, never
+  `Number`/`parseFloat`, to avoid floating-point error in financial
+  calculations.
 - **PostgreSQL** (`docker-compose.yml`): a local Postgres 16 container
   with a named volume for persistence.
 - **Database schema** (`backend/alembic/versions/`): one Alembic
