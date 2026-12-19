@@ -35,18 +35,31 @@ below for specifics and for how to run it yourself; that verified
 history lives only in the local development database(s) it was
 actually run against, never in this repository. Read-only REST
 endpoints expose whatever securities and bars a given installation has
-actually ingested, and the React dashboard calls them directly;
-real-time streaming and interactive charting are still planned.
+actually ingested, and the React dashboard calls them directly to
+render an interactive historical price chart and a performance
+metrics panel over the selected range; real-time streaming is still
+planned.
 
 ### Implemented
 
 - FastAPI backend with a `/health` endpoint, read-only `/api/v1/securities`
   endpoints (list, get-by-symbol, daily-bars history), and a pytest test
   suite
-- React + TypeScript + Vite frontend with a first dashboard shell:
-  selecting a registered security, choosing a date range, and viewing a
-  basic historical-price summary — fetched live from the backend above
-  through a typed API client and a Vite dev proxy (no charting yet)
+- React + TypeScript + Vite frontend with a dashboard shell: selecting
+  a registered security, choosing a date range, and viewing a basic
+  historical-price summary and an interactive historical price chart
+  (TradingView Lightweight Charts) — fetched live from the backend
+  above through a typed API client and a Vite dev proxy
+- A performance metrics panel on the dashboard
+  (`frontend/src/components/PerformanceMetrics.tsx`): the latest
+  daily absolute and percentage price change, the selected period's
+  close-to-close percentage return, and the period's high/low —
+  computed client-side with exact `bigint` fixed-point arithmetic
+  (`frontend/src/lib/performanceMetrics.ts`) over whatever date range
+  is currently applied, not the database's overall latest date. A
+  single-bar range shows "N/A" for daily change and period return
+  (there is no prior bar to compare against). Period return is a raw,
+  unadjusted close-to-close price return and excludes dividends.
 - PostgreSQL 16 running locally via Docker Compose, with a named
   volume for data persistence
 - SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
@@ -106,9 +119,10 @@ real-time streaming and interactive charting are still planned.
 ### Planned (not yet implemented)
 
 - Real-time price streaming via WebSocket
-- Interactive charts (e.g. candlesticks) and technical-indicator analytics
-  in the frontend — the current dashboard shows a static placeholder where
-  the chart will go
+- Candlestick charts and technical-indicator analytics in the frontend
+  — an interactive line chart and a performance-metrics panel are
+  already implemented (see above); richer chart types and indicators
+  are not
 - Watchlists, portfolio analytics, and news
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only

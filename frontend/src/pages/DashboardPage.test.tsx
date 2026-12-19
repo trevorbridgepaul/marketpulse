@@ -447,6 +447,79 @@ describe('DashboardPage - stale-request protection', () => {
   })
 })
 
+describe('DashboardPage - performance metrics', () => {
+  beforeEach(() => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+  })
+
+  function makeTwoBarResponse(symbol: string, firstClose: string, secondClose: string) {
+    const response = makeBarsResponse(symbol, { close: secondClose, session_date: '2026-01-06' })
+    return {
+      ...response,
+      bars: [
+        { ...response.bars[0], close: firstClose, session_date: '2026-01-05' },
+        response.bars[0],
+      ],
+    }
+  }
+
+  it('shows the metrics panel alongside the summary on success', async () => {
+    getDailyBarsMock.mockResolvedValue(makeTwoBarResponse('AAPL', '100.0000', '101.5000'))
+
+    render(<DashboardPage />)
+
+    expect(await screen.findByText('Daily Change')).toBeInTheDocument()
+    expect(screen.getByText('Period Return')).toBeInTheDocument()
+    expect(screen.getByText('+$1.5000 (+1.50%)')).toBeInTheDocument()
+  })
+
+  it('hides the metrics panel while bars are loading', async () => {
+    const deferred = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    getDailyBarsMock.mockReturnValue(deferred.promise)
+
+    render(<DashboardPage />)
+
+    expect(await screen.findByText('Loading historical prices for AAPL…')).toBeInTheDocument()
+    expect(screen.queryByText('Daily Change')).not.toBeInTheDocument()
+  })
+
+  it('hides the metrics panel for an empty bars result', async () => {
+    getDailyBarsMock.mockResolvedValue({ ...makeBarsResponse('AAPL'), bars: [] })
+
+    render(<DashboardPage />)
+
+    expect(await screen.findByText(/No historical data available for AAPL between/)).toBeInTheDocument()
+    expect(screen.queryByText('Daily Change')).not.toBeInTheDocument()
+  })
+
+  it('hides the metrics panel on a bars fetch failure', async () => {
+    getDailyBarsMock.mockRejectedValue(new ApiError('boom', 500, 'http'))
+
+    render(<DashboardPage />)
+
+    expect(await screen.findByText('Unable to load historical prices. Please try again.')).toBeInTheDocument()
+    expect(screen.queryByText('Daily Change')).not.toBeInTheDocument()
+  })
+
+  it('updates to the newly selected security\'s metrics with no stale values left over', async () => {
+    getDailyBarsMock.mockImplementation((symbol: string) =>
+      Promise.resolve(
+        symbol === 'AAPL'
+          ? makeTwoBarResponse('AAPL', '100.0000', '101.5000')
+          : makeTwoBarResponse('MSFT', '200.0000', '198.0000'),
+      ),
+    )
+
+    render(<DashboardPage />)
+    expect(await screen.findByText('+$1.5000 (+1.50%)')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Security'), { target: { value: 'MSFT' } })
+
+    expect(await screen.findByText('-$2.0000 (-1.00%)')).toBeInTheDocument()
+    expect(screen.queryByText('+$1.5000 (+1.50%)')).not.toBeInTheDocument()
+  })
+})
+
 describe('DashboardPage - StrictMode safety', () => {
   it('reaches the correct final state under StrictMode double-invoked effects', async () => {
     getSecuritiesMock.mockResolvedValue([AAPL])

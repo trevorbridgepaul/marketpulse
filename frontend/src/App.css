@@ -136,7 +136,8 @@
   border-color: var(--color-danger);
 }
 
-.price-summary {
+.price-summary,
+.performance-metrics {
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
   border-radius: 12px;
@@ -176,6 +177,24 @@
   font-size: 1.1rem;
   font-variant-numeric: tabular-nums;
   color: var(--color-text);
+}
+
+.performance-metrics__value--positive {
+  color: var(--color-accent);
+}
+
+.performance-metrics__value--negative {
+  color: var(--color-danger);
+}
+
+.performance-metrics__value--neutral {
+  color: var(--color-text);
+}
+
+.performance-metrics__note {
+  margin: 16px 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
 }
 
 .chart-placeholder {
