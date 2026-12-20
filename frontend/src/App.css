@@ -253,6 +253,13 @@
   color: var(--color-text-muted);
 }
 
+.comparison-page__baseline,
+.comparison-page__excluded {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
 .chart-placeholder {
   border: 1px dashed var(--color-border);
   border-radius: 12px;
