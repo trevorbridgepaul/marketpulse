@@ -5,8 +5,8 @@
  * JSX, nothing beyond the decimal-safe math itself.
  *
  * All arithmetic uses scaled `bigint` fixed-point values, never `Number`
- * or `parseFloat` -- see `parseDecimalToScaledBigInt` below. `bigint`
- * never appears in `PerformanceMetrics`: `JSON.stringify` cannot
+ * or `parseFloat` -- see ./decimal for the parse/format/round primitives.
+ * `bigint` never appears in `PerformanceMetrics`: `JSON.stringify` cannot
  * serialize a bigint (it throws `TypeError`), so every result is
  * converted back to a plain decimal string before leaving this module.
  *
@@ -18,8 +18,13 @@
  */
 
 import type { DailyBar } from '../api/types'
+import {
+  PRICE_SCALE,
+  formatScaledBigIntToDecimal,
+  parsePriceToScaledBigInt,
+  roundDivide,
+} from './decimal'
 
-const PRICE_SCALE = 4
 const PERCENT_SCALE = 2
 
 export interface PerformanceMetrics {
@@ -84,37 +89,10 @@ export function computePerformanceMetrics(bars: readonly DailyBar[]): Performanc
   }
 }
 
-// --- internal, decimal-safe fixed-point helpers --------------------------
+// --- internal, percent-specific helper ------------------------------------
 // Kept private: this module's public surface is one function and one
-// result type, not a general-purpose decimal-math library.
-
-function parsePriceToScaledBigInt(value: string): bigint {
-  return parseDecimalToScaledBigInt(value, PRICE_SCALE)
-}
-
-const DECIMAL_PATTERN = /^(-)?(\d+)(?:\.(\d+))?$/
-
-function parseDecimalToScaledBigInt(value: string, scale: number): bigint {
-  const match = DECIMAL_PATTERN.exec(value)
-  if (!match) {
-    throw new Error(`"${value}" is not a decimal number`)
-  }
-  const [, sign, integerPart, fractionPart = ''] = match
-  if (fractionPart.length > scale) {
-    throw new Error(`"${value}" has more than ${scale} fractional digits`)
-  }
-  const magnitude = BigInt(integerPart + fractionPart.padEnd(scale, '0'))
-  return sign ? -magnitude : magnitude
-}
-
-function formatScaledBigIntToDecimal(scaled: bigint, scale: number): string {
-  const factor = 10n ** BigInt(scale)
-  const negative = scaled < 0n
-  const absolute = negative ? -scaled : scaled
-  const integerPart = absolute / factor
-  const fractionPart = (absolute % factor).toString().padStart(scale, '0')
-  return `${negative ? '-' : ''}${integerPart}.${fractionPart}`
-}
+// result type, not a general-purpose decimal-math library. The shared
+// bigint parse/format/round primitives live in ./decimal.
 
 /**
  * `numerator`/`denominator` are both PRICE_SCALE-scaled, which cancels
@@ -130,19 +108,4 @@ function formatPercent(numerator: bigint, denominator: bigint): string | undefin
   }
   const percentHundredths = roundDivide(numerator * 10000n, denominator)
   return formatScaledBigIntToDecimal(percentHundredths, PERCENT_SCALE)
-}
-
-/**
- * Integer division rounded to the nearest integer, ties rounding away
- * from zero (2.5 -> 3, -2.5 -> -3) -- one fixed, deterministic rule,
- * not whatever `Math.round` on a float division would happen to do.
- */
-function roundDivide(numerator: bigint, denominator: bigint): bigint {
-  const negative = (numerator < 0n) !== (denominator < 0n)
-  const absNumerator = numerator < 0n ? -numerator : numerator
-  const absDenominator = denominator < 0n ? -denominator : denominator
-  const quotient = absNumerator / absDenominator
-  const remainder = absNumerator % absDenominator
-  const roundedAbs = remainder * 2n >= absDenominator ? quotient + 1n : quotient
-  return negative ? -roundedAbs : roundedAbs
 }
