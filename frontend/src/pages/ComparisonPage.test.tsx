@@ -262,7 +262,7 @@ describe('ComparisonPage - comparison outcomes', () => {
     expect(await screen.findByText('Baseline: Jan 5, 2026')).toBeInTheDocument()
   })
 
-  it('shows a request failure for one symbol while still comparing the other two', async () => {
+  it('keeps the valid chart visible alongside an explicit failure notice -- never a fatal, comparison-replacing error (AAPL+MSFT succeed, NVDA fails)', async () => {
     getDailyBarsMock.mockImplementation((symbol: string) => {
       if (symbol === 'NVDA') {
         return Promise.reject(new ApiError('boom', 500, 'http'))
@@ -277,8 +277,61 @@ describe('ComparisonPage - comparison outcomes', () => {
 
     render(<ComparisonPage />)
 
-    expect(await screen.findByText('Unable to load historical prices. Please try again. Affected: NVDA.')).toBeInTheDocument()
-    expect(await screen.findByText('Baseline: Jan 5, 2026')).toBeInTheDocument()
+    // The failure notice and the valid comparison must coexist, not one
+    // replacing the other.
+    expect(
+      await screen.findByText('Unable to load historical prices. Please try again. Affected: NVDA.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Baseline: Jan 5, 2026')).toBeInTheDocument()
+    expect(
+      screen.getByRole('figure', { name: 'Cumulative percentage return comparison chart' }),
+    ).toBeInTheDocument()
+    // The chart itself only has series for the two symbols that
+    // actually succeeded.
+    expect(screen.getByText('AAPL')).toBeInTheDocument()
+    expect(screen.getByText('MSFT')).toBeInTheDocument()
+    expect(screen.queryByText('NVDA')).not.toBeInTheDocument()
+    // No generic/fatal error state (e.g. the securities-load error
+    // wording) ever appears here -- the failure is scoped to the one
+    // symbol, not treated as a page-level failure.
+    expect(screen.queryByText('Unable to load registered securities.')).not.toBeInTheDocument()
+  })
+
+  it('reports every symbol as failed, with insufficient-data guidance, when all requests fail', async () => {
+    getDailyBarsMock.mockRejectedValue(new ApiError('boom', 500, 'http'))
+
+    render(<ComparisonPage />)
+
+    expect(
+      await screen.findByText('Unable to load historical prices. Please try again. Affected: AAPL, MSFT, NVDA.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Not enough of the selected securities have usable historical data in this range to compare.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Baseline:/)).not.toBeInTheDocument()
+  })
+
+  it('shows insufficient-data guidance when only one of several selected symbols has usable data', async () => {
+    getDailyBarsMock.mockImplementation((symbol: string) => {
+      if (symbol === 'AAPL') {
+        return Promise.resolve(
+          makeBarsResponse(symbol, [{ session_date: '2026-01-05', close: '100.0000' }]),
+        )
+      }
+      return Promise.reject(new ApiError('boom', 500, 'http'))
+    })
+
+    render(<ComparisonPage />)
+
+    expect(
+      await screen.findByText(
+        'Not enough of the selected securities have usable historical data in this range to compare.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Unable to load historical prices. Please try again. Affected: MSFT, NVDA.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Baseline:/)).not.toBeInTheDocument()
   })
 
   it('shows an exclusion note for a symbol with an empty (but successful) history', async () => {
