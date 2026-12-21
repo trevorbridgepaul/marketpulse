@@ -37,8 +37,10 @@ actually run against, never in this repository. Read-only REST
 endpoints expose whatever securities and bars a given installation has
 actually ingested, and the React dashboard calls them directly to
 render an interactive historical price chart and a performance
-metrics panel over the selected range; real-time streaming is still
-planned.
+metrics panel over the selected range. A separate Compare view lets a
+user select 2–5 registered securities and see their cumulative
+percentage returns plotted on one shared-baseline chart; real-time
+streaming is still planned.
 
 ### Implemented
 
@@ -50,6 +52,29 @@ planned.
   historical-price summary and an interactive historical price chart
   (TradingView Lightweight Charts) — fetched live from the backend
   above through a typed API client and a Vite dev proxy
+- A top-level Dashboard/Compare navigation
+  (`frontend/src/components/AppShell.tsx`): switches between the
+  single-security dashboard and the multi-security comparison page
+  described below; each page owns its own state and remounts fresh on
+  switch
+- A multi-security comparison page
+  (`frontend/src/pages/ComparisonPage.tsx`): select 2–5 of the
+  registered securities
+  (`frontend/src/components/ComparisonSecuritySelector.tsx`) and an
+  applied date range to fetch each selected security's daily bars
+  concurrently and plot their cumulative percentage returns on one
+  chart (`frontend/src/components/ComparisonChart.tsx`), normalized
+  against a single baseline date shared by every included security
+  (`frontend/src/lib/comparisonReturns.ts` — see
+  [ADR 003](docs/decisions/003-comparison-baseline-methodology.md)).
+  Every included series starts at exactly 0% on that shared baseline
+  date. A security with no data in range, or whose fetch fails
+  outright, is excluded and reported rather than silently dropped or
+  substituted with fabricated values; a per-symbol fetch failure is
+  reported separately from an empty/no-overlap result. Requires at
+  least two securities with usable, overlapping data to produce a
+  comparison. As with the dashboard, stale requests from a superseded
+  selection or date range are aborted or discarded rather than shown.
 - A performance metrics panel on the dashboard
   (`frontend/src/components/PerformanceMetrics.tsx`): the latest
   daily absolute and percentage price change, the selected period's
@@ -503,8 +528,8 @@ marketpulse/
 │   │   ├── App.tsx
 │   │   ├── api/               # Typed API client and response validators
 │   │   ├── components/
-│   │   ├── lib/                # Calendar-date and price-formatting helpers
-│   │   └── pages/              # DashboardPage
+│   │   ├── lib/                # Calendar-date, decimal, and comparison-return helpers
+│   │   └── pages/              # DashboardPage, ComparisonPage
 │   └── package.json
 ├── docs/
 │   ├── architecture.md

@@ -7,6 +7,7 @@
 .app-shell__header {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 20px 32px;
   border-bottom: 1px solid var(--color-border);
@@ -381,5 +382,22 @@
 @media (max-width: 860px) {
   .dashboard {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-shell__header {
+    padding: 16px 20px;
+  }
+
+  .app-shell__nav {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .app-shell__nav-button {
+    flex: 1;
+    padding: 10px 12px;
+    text-align: center;
   }
 }
