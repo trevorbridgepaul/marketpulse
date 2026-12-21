@@ -22,7 +22,14 @@ see a basic price summary, an interactive historical price chart
 (`PerformanceMetrics`) — the metrics are computed client-side, in
 pure TypeScript, from the same daily-bars response already fetched
 for the chart, so no additional API requests or backend analytics
-endpoints exist for them; real-time streaming is still planned.
+endpoints exist for them. A separate `ComparisonPage`, reachable via
+the same frontend's Dashboard/Compare navigation, calls the same
+`/api/v1/securities` daily-bars route concurrently for 2–5
+user-selected securities and renders their cumulative percentage
+returns, normalized to a single shared baseline date, on one chart
+(`ComparisonChart`) — no new backend route or endpoint exists for
+this; it reuses the same read-only daily-bars data already served for
+the dashboard. Real-time streaming is still planned.
 
 A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
@@ -35,7 +42,7 @@ backend or the frontend.
 ```mermaid
 graph LR
     subgraph Running Today
-        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics)"]
+        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics;<br/>compare: 2-5 securities, shared-baseline return chart)"]
         BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities)"]
         CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars)"]
@@ -71,7 +78,29 @@ graph LR
   themselves (`frontend/src/lib/performanceMetrics.ts`) are pure
   TypeScript using scaled `bigint` fixed-point arithmetic, never
   `Number`/`parseFloat`, to avoid floating-point error in financial
-  calculations.
+  calculations. `AppShell`'s Dashboard/Compare navigation switches
+  between `DashboardPage` and a second page, `ComparisonPage`
+  (`frontend/src/pages/ComparisonPage.tsx`), described next.
+- **Multi-security comparison** (`frontend/src/pages/ComparisonPage.tsx`
+  and supporting components): the user selects 2–5 registered securities
+  (`ComparisonSecuritySelector`) and an applied date range; `ComparisonPage`
+  fetches each selected security's daily bars from the same
+  `/api/v1/securities` route concurrently (one request per symbol via
+  `Promise.allSettled`, one shared `AbortController` per batch — a
+  superseded selection or date range discards the whole in-flight batch
+  rather than mixing partial results), tracking each symbol's
+  success/error outcome independently. Successful outcomes are passed to
+  `computeComparisonReturns` (`frontend/src/lib/comparisonReturns.ts`),
+  which normalizes every non-empty security's bars into a cumulative
+  percentage-return series against the earliest session date common to
+  all of them — see
+  [ADR 003](decisions/003-comparison-baseline-methodology.md) for the
+  baseline methodology. The resulting series are rendered on one chart
+  (`ComparisonChart`, TradingView Lightweight Charts) with a shared
+  crosshair readout across securities. All comparison arithmetic reuses
+  the same scaled `bigint` fixed-point helpers
+  (`frontend/src/lib/decimal.ts`) that back `performanceMetrics.ts`, kept
+  as a shared module rather than duplicated between the two features.
 - **PostgreSQL** (`docker-compose.yml`): a local Postgres 16 container
   with a named volume for persistence.
 - **Database schema** (`backend/alembic/versions/`): one Alembic
@@ -173,6 +202,36 @@ designed. What remains unimplemented is exposing this flow through a
 REST route and the frontend — the ingestion logic itself (steps 2–3)
 is implemented, tested, and reachable today only through the CLI, not
 through any running server process.
+
+## Comparison Data Flow
+
+Unlike the ingestion flow above, this path is fully implemented today,
+entirely client-side, against the existing read-only
+`/api/v1/securities` daily-bars route — no new backend endpoint exists
+for it:
+
+1. The user picks 2–5 registered securities
+   (`ComparisonSecuritySelector`) and an applied date range
+   (`DateRangeControls`, shared with `DashboardPage`).
+2. `ComparisonPage` issues one daily-bars request per selected symbol,
+   concurrently, against the same `/api/v1/securities` route the
+   dashboard uses, all sharing one `AbortController` for that batch.
+3. Each request settles independently into a per-symbol success/error
+   outcome (`Promise.allSettled`); a non-abort failure is recorded as
+   that symbol's outcome rather than failing the whole batch. If the
+   selection or date range changes before the batch settles, every
+   request in that batch is aborted and the whole batch is discarded —
+   a superseded batch is never mixed with, or allowed to overwrite, a
+   newer one's results.
+4. Successful outcomes are handed to `computeComparisonReturns`
+   (`frontend/src/lib/comparisonReturns.ts`), which finds the earliest
+   session date common to every non-empty security and normalizes each
+   one's bars into a cumulative percentage return against that single
+   shared baseline — see
+   [ADR 003](decisions/003-comparison-baseline-methodology.md).
+5. The resulting series are rendered on `ComparisonChart`. Securities
+   with no usable data, or whose request failed outright, are excluded
+   and reported, never silently dropped or forward-filled.
 
 ## Testing Strategy
 
