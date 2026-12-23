@@ -1,3 +1,5 @@
+import { API_PREFIX, ApiError, isAbortError, isPlainObject, isSafeInteger, malformed, request, withValidationError } from './httpClient'
+import type { ApiErrorKind, RequestOptions } from './httpClient'
 import type {
   DailyBar,
   DailyBarHistoryResponse,
@@ -5,126 +7,14 @@ import type {
   SecurityListResponse,
 } from './types'
 
-const API_PREFIX = '/api/v1'
-
-export type ApiErrorKind = 'network' | 'http' | 'validation'
-
-/**
- * One error shape for every failure mode (transport, non-2xx, and
- * malformed-but-successful responses) so callers never need to branch on
- * which stage failed. `status` is the real HTTP status when one was
- * received, or 0 when no HTTP response status was received.
- */
-export class ApiError extends Error {
-  readonly status: number
-  readonly kind: ApiErrorKind
-
-  constructor(message: string, status: number, kind: ApiErrorKind) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.kind = kind
-  }
-}
-
-export interface RequestOptions {
-  signal?: AbortSignal
-}
-
-export function isAbortError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    (error as { name?: unknown }).name === 'AbortError'
-  )
-}
-
-async function extractErrorDetail(response: Response): Promise<string | undefined> {
-  try {
-    const body: unknown = await response.json()
-    if (
-      typeof body === 'object' &&
-      body !== null &&
-      'detail' in body &&
-      typeof (body as { detail?: unknown }).detail === 'string'
-    ) {
-      return (body as { detail: string }).detail
-    }
-    return undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Performs the fetch and returns the parsed JSON body alongside the HTTP
- * status. Never retries. AbortError propagates unchanged -- it is not an
- * `ApiError`, so callers that want to ignore a cancelled request can check
- * `error.name === 'AbortError'` without unwrapping anything.
- */
-async function request(path: string, signal?: AbortSignal): Promise<{ status: number; data: unknown }> {
-  let response: Response
-  try {
-    response = await fetch(path, { signal })
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error
-    }
-    const message = error instanceof Error ? error.message : 'Network request failed'
-    throw new ApiError(message, 0, 'network')
-  }
-
-  if (!response.ok) {
-    const detail = await extractErrorDetail(response)
-    throw new ApiError(
-      detail ?? `Request to ${path} failed with status ${response.status}`,
-      response.status,
-      'http',
-    )
-  }
-
-  let data: unknown
-  try {
-    data = await response.json()
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error
-    }
-    // A 2xx response whose body isn't valid JSON is an invalid successful
-    // response, not a non-2xx HTTP failure -- hence 'validation', not 'http'.
-    throw new ApiError(`Response from ${path} was not valid JSON`, response.status, 'validation')
-  }
-
-  return { status: response.status, data }
-}
-
-function withValidationError<T>(fn: () => T, status: number): T {
-  try {
-    return fn()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Malformed response'
-    throw new ApiError(message, status, 'validation')
-  }
-}
+export { ApiError, isAbortError }
+export type { ApiErrorKind, RequestOptions }
 
 // --- Minimal runtime shape validation -------------------------------------
 //
 // Guards against a successful (2xx) response that nonetheless doesn't match
 // the contract -- e.g. a backend regression -- surfacing clearly as an
 // ApiError rather than silently feeding bad data into the dashboard.
-
-function malformed(message: string): never {
-  throw new Error(`Malformed response: ${message}`)
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isSafeInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && Number.isSafeInteger(value)
-}
 
 const DECIMAL_STRING_PATTERN = /^\d+(\.\d+)?$/
 const SESSION_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -180,7 +70,10 @@ function assertVolume(value: unknown, field: string): number {
   return value
 }
 
-function assertSecurity(value: unknown, context: string): Security {
+/** Exported for reuse by other client modules (e.g. watchlistsApi.ts) whose
+ * responses nest a Security exactly as the securities registry serializes
+ * it -- avoids a second, separately maintained Security validator. */
+export function assertSecurity(value: unknown, context: string): Security {
   if (!isPlainObject(value)) malformed(`${context} is not an object`)
   const { id, symbol, name, exchange, is_active } = value
   if (!isSafeInteger(id)) malformed(`${context}.id is not a valid integer`)
@@ -254,13 +147,13 @@ function assertDailyBarHistoryResponse(value: unknown): DailyBarHistoryResponse 
 // --- Public API --------------------------------------------------------
 
 export async function getSecurities(options?: RequestOptions): Promise<Security[]> {
-  const { status, data } = await request(`${API_PREFIX}/securities`, options?.signal)
+  const { status, data } = await request(`${API_PREFIX}/securities`, { signal: options?.signal })
   return withValidationError(() => assertSecurityListResponse(data).securities, status)
 }
 
 export async function getSecurity(symbol: string, options?: RequestOptions): Promise<Security> {
   const path = `${API_PREFIX}/securities/${encodeURIComponent(symbol)}`
-  const { status, data } = await request(path, options?.signal)
+  const { status, data } = await request(path, { signal: options?.signal })
   return withValidationError(() => assertSecurity(data, 'security'), status)
 }
 
@@ -272,6 +165,6 @@ export async function getDailyBars(
 ): Promise<DailyBarHistoryResponse> {
   const query = new URLSearchParams({ start, end })
   const path = `${API_PREFIX}/securities/${encodeURIComponent(symbol)}/daily-bars?${query.toString()}`
-  const { status, data } = await request(path, options?.signal)
+  const { status, data } = await request(path, { signal: options?.signal })
   return withValidationError(() => assertDailyBarHistoryResponse(data), status)
 }
