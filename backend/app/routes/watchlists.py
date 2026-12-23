@@ -1,11 +1,40 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db_session
-from app.repositories.watchlist_repository import get_watchlist_by_id, list_watchlists
-from app.schemas.watchlist import WatchlistListResponse, WatchlistOut
+from app.repositories.watchlist_repository import (
+    create_watchlist,
+    delete_watchlist,
+    get_watchlist_by_id,
+    list_watchlists,
+    rename_watchlist,
+)
+from app.schemas.watchlist import (
+    WatchlistCreate,
+    WatchlistListResponse,
+    WatchlistOut,
+    WatchlistRename,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["watchlists"])
+
+_DUPLICATE_NAME_CONSTRAINT = "uq_watchlists_name"
+
+
+def _constraint_name(error: IntegrityError) -> str | None:
+    """The violated constraint's name, if the DBAPI driver reports one --
+    same technique the repository's own test suite uses to assert on
+    specific constraints, applied here to decide which IntegrityError
+    cases become an HTTP 409 and which don't.
+    """
+    return getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+
+
+def _duplicate_name_conflict(exc: IntegrityError, name: str) -> HTTPException | None:
+    if _constraint_name(exc) != _DUPLICATE_NAME_CONSTRAINT:
+        return None
+    return HTTPException(status_code=409, detail=f"A watchlist named {name!r} already exists")
 
 
 @router.get("/watchlists", response_model=WatchlistListResponse)
@@ -21,3 +50,77 @@ def get_watchlist(watchlist_id: int, session: Session = Depends(get_db_session))
             status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
         )
     return watchlist  # response_model converts via from_attributes
+
+
+@router.post("/watchlists", response_model=WatchlistOut, status_code=201)
+def create_watchlist_route(
+    payload: WatchlistCreate, session: Session = Depends(get_db_session)
+) -> WatchlistOut:
+    try:
+        watchlist = create_watchlist(session, name=payload.name)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        conflict = _duplicate_name_conflict(exc, payload.name)
+        if conflict is not None:
+            raise conflict from exc
+        raise
+    except Exception:
+        # Not expected to fire for a commit this route makes (no FK or
+        # uniqueness concern beyond the one already handled above), but
+        # kept as a safety net: guarantees the session is left in a
+        # usable, rolled-back state even if a commit fails for some
+        # unrelated reason (e.g. the database connection dropping),
+        # rather than left needing recovery the caller never performs.
+        # A second rollback from `get_db_session`'s own exception
+        # handling on the way out is a harmless no-op, never a conflict.
+        session.rollback()
+        raise
+    # Re-fetched rather than returned directly: `commit()` expires every
+    # attribute on `watchlist` (this session's default), and this is the
+    # same eagerly-loaded, deterministically-ordered shape `GET` already
+    # returns -- reusing it here means there's no second, separately
+    # written serialization path to keep in sync, and no risk of the
+    # nested `securities` collection lazy-loading (N+1) post-commit.
+    return get_watchlist_by_id(session, watchlist.id)
+
+
+@router.patch("/watchlists/{watchlist_id}", response_model=WatchlistOut)
+def rename_watchlist_route(
+    watchlist_id: int,
+    payload: WatchlistRename,
+    session: Session = Depends(get_db_session),
+) -> WatchlistOut:
+    try:
+        watchlist = rename_watchlist(session, watchlist_id, name=payload.name)
+        if watchlist is not None:
+            session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        conflict = _duplicate_name_conflict(exc, payload.name)
+        if conflict is not None:
+            raise conflict from exc
+        raise
+    except Exception:
+        session.rollback()
+        raise
+    if watchlist is None:
+        raise HTTPException(
+            status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
+        )
+    return get_watchlist_by_id(session, watchlist.id)
+
+
+@router.delete("/watchlists/{watchlist_id}", status_code=204)
+def delete_watchlist_route(watchlist_id: int, session: Session = Depends(get_db_session)) -> None:
+    try:
+        deleted = delete_watchlist(session, watchlist_id)
+        if deleted:
+            session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    if not deleted:
+        raise HTTPException(
+            status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
+        )

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.schemas.security import SecurityOut
 
@@ -35,3 +35,34 @@ class WatchlistOut(BaseModel):
 
 class WatchlistListResponse(BaseModel):
     watchlists: list[WatchlistOut]
+
+
+class _WatchlistNamePayload(BaseModel):
+    """Shared `name` validation for the write request bodies below.
+
+    Deliberately separate from the response schemas above -- `WatchlistOut`
+    has no such constraint to share, since the database is the sole source
+    of truth for an already-persisted name.
+    """
+
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name_must_not_be_blank(cls, value: str) -> str:
+        # Mirrors the database's own `ck_watchlists_name_not_blank`
+        # (requires at least one non-whitespace character) without
+        # normalizing `value` itself -- a name with meaningful leading/
+        # trailing whitespace is preserved exactly as given, same as the
+        # database constraint allows.
+        if not value.strip():
+            raise ValueError("name must not be blank")
+        return value
+
+
+class WatchlistCreate(_WatchlistNamePayload):
+    pass
+
+
+class WatchlistRename(_WatchlistNamePayload):
+    pass
