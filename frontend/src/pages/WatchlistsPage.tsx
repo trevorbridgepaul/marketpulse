@@ -200,7 +200,12 @@ function WatchlistsPage() {
   }
 
   async function handleRename(watchlistId: number, name: string) {
-    if (renameSlots[watchlistId]?.pending) return
+    // Defensive only: the rename form is already hidden whenever a delete
+    // is pending for this watchlist (see the `isDeletingSelected` render
+    // gate below), so this branch is unreachable through the UI today --
+    // kept so handleRename never starts a rename mid-delete even if that
+    // gate is ever bypassed some other way.
+    if (renameSlots[watchlistId]?.pending || deleteSlots[watchlistId]?.pending) return
     setRenameSlots((prev) => ({ ...prev, [watchlistId]: { pending: true, error: null } }))
     try {
       await renameWatchlist(watchlistId, name)
@@ -226,7 +231,22 @@ function WatchlistsPage() {
   }
 
   async function handleConfirmDelete(watchlistId: number) {
-    if (deleteSlots[watchlistId]?.pending) return
+    // Refuses to start a delete while *any* other operation -- a second
+    // delete attempt, a rename, or a membership add/remove -- is already
+    // pending for this same watchlist. This is what makes the Delete
+    // button's own `disabled` state (below, in the render) a real
+    // restriction rather than cosmetic: even if that render-level gate
+    // were ever bypassed, a confirmation that was already open before
+    // one of these started still can't actually be confirmed through to
+    // a request while it's in flight.
+    if (
+      deleteSlots[watchlistId]?.pending ||
+      renameSlots[watchlistId]?.pending ||
+      addSlots[watchlistId]?.pending ||
+      removeSlots[watchlistId]?.pending
+    ) {
+      return
+    }
     setDeleteConfirmingId(null)
     setDeleteSlots((prev) => ({ ...prev, [watchlistId]: { pending: true, error: null } }))
     try {
@@ -255,8 +275,14 @@ function WatchlistsPage() {
     // is what makes that restriction real rather than merely intended:
     // without it, starting an add while a remove was already pending for
     // this same watchlist would actually issue a second, overlapping
-    // write instead of being rejected.
-    if (addSlots[watchlistId]?.pending || removeSlots[watchlistId]?.pending) return
+    // write instead of being rejected. The `deleteSlots` check is
+    // defensive only -- these controls are already hidden whenever a
+    // delete is pending for this watchlist (see `isDeletingSelected`
+    // below) -- kept so a membership write can never start mid-delete
+    // even if that render-level gate is ever bypassed.
+    if (addSlots[watchlistId]?.pending || removeSlots[watchlistId]?.pending || deleteSlots[watchlistId]?.pending) {
+      return
+    }
     setAddSlots((prev) => ({ ...prev, [watchlistId]: { securityId, pending: true, error: null } }))
     try {
       await addWatchlistSecurity(watchlistId, securityId)
@@ -282,8 +308,15 @@ function WatchlistsPage() {
   async function handleRemoveSecurity(watchlistId: number, securityId: number) {
     // Mirrors the guard in handleAddSecurity above -- an add already in
     // flight for this watchlist blocks a new remove just as a second
-    // remove would block another remove.
-    if (removeSlots[watchlistId]?.pending || addSlots[watchlistId]?.pending) return
+    // remove would block another remove. The `deleteSlots` check is
+    // defensive only, for the same reason noted there.
+    if (
+      removeSlots[watchlistId]?.pending ||
+      addSlots[watchlistId]?.pending ||
+      deleteSlots[watchlistId]?.pending
+    ) {
+      return
+    }
     setRemoveSlots((prev) => ({ ...prev, [watchlistId]: { securityId, pending: true, error: null } }))
     try {
       await removeWatchlistSecurity(watchlistId, securityId)
@@ -326,6 +359,14 @@ function WatchlistsPage() {
   // operation happens to be pending. Scoped to `selectedWatchlist.id`, so
   // it never leaks into a different watchlist's controls.
   const membershipBusy = Boolean(addSlot?.pending || removeSlot?.pending)
+  // True whenever a rename or a membership operation is in flight for
+  // the selected watchlist -- disables Delete/Confirm-delete so an
+  // already-open confirmation can't be pushed through mid-operation, and
+  // so a fresh delete attempt can't even start one. Deliberately omits
+  // `deleteSlot?.pending` itself: once a delete is actually pending,
+  // `isDeletingSelected` below replaces this whole block with a
+  // "Deleting..." status, so the button isn't rendered at all by then.
+  const deleteBlockedByOtherOperation = Boolean(renameSlot?.pending || membershipBusy)
 
   return (
     <div className="dashboard">
@@ -400,10 +441,14 @@ function WatchlistsPage() {
                     ? `Confirm deleting ${selectedWatchlist.name}`
                     : `Delete ${selectedWatchlist.name}`
                 }
+                disabled={deleteBlockedByOtherOperation}
               >
                 {deleteConfirmingId === selectedWatchlist.id ? 'Confirm delete' : 'Delete watchlist'}
               </button>
               {deleteConfirmingId === selectedWatchlist.id && (
+                // Never disabled by `deleteBlockedByOtherOperation` --
+                // discarding an open confirmation is always safe, even
+                // while a rename or membership operation is pending.
                 <button type="button" onClick={handleCancelDelete}>
                   Cancel
                 </button>

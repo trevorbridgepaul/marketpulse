@@ -657,6 +657,220 @@ describe('WatchlistsPage - cross-membership-operation exclusivity', () => {
   })
 })
 
+describe('WatchlistsPage - delete concurrency guards', () => {
+  it('disables Delete while an add is pending for the selected watchlist', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    deferred.resolve(tech)
+  })
+
+  it('disables Delete while a remove is pending for the selected watchlist', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<void>()
+    removeWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removing AAPL from this watchlist' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    deferred.resolve()
+  })
+
+  it('disables Delete while a rename is pending for the selected watchlist', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    const deferred = createDeferred<Watchlist>()
+    renameWatchlistMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    deferred.resolve({ ...tech, name: 'Tech Renamed' })
+  })
+
+  it('cannot confirm an already-open delete confirmation once another operation starts pending', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    // Open delete confirmation first, while nothing else is pending.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+    expect(screen.getByRole('button', { name: 'Confirm deleting Tech' })).not.toBeDisabled()
+
+    // An add starts while the confirmation is still open.
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    const confirmButton = await screen.findByRole('button', { name: 'Confirm deleting Tech' })
+    expect(confirmButton).toBeDisabled()
+
+    fireEvent.click(confirmButton)
+    expect(deleteWatchlistMock).not.toHaveBeenCalled()
+
+    deferred.resolve(tech)
+  })
+
+  it('still allows cancelling an open delete confirmation while blocked by another operation', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    await screen.findByRole('button', { name: 'Confirm deleting Tech' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancelButton).not.toBeDisabled()
+    fireEvent.click(cancelButton)
+
+    expect(screen.queryByRole('button', { name: /Confirm deleting/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete Tech' })).toBeInTheDocument()
+
+    deferred.resolve(tech)
+  })
+
+  it('re-enables Delete once a pending add settles', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(AAPL)] }])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    deferred.resolve({ ...tech, securities: [membership(AAPL)] })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete Tech' })).not.toBeDisabled())
+  })
+
+  it('re-enables Delete once a pending rename settles', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    const deferred = createDeferred<Watchlist>()
+    renameWatchlistMock.mockReturnValue(deferred.promise)
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, name: 'Tech Renamed' }])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    deferred.resolve({ ...tech, name: 'Tech Renamed' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete Tech Renamed' })).not.toBeDisabled())
+  })
+
+  it('hides rename, members, and add controls entirely while delete is pending, so no new operation can start', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<void>()
+    deleteWatchlistMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm deleting Tech' }))
+
+    expect(await screen.findByText('Deleting "Tech"…')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Rename watchlist')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove AAPL/ })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Add security')).not.toBeInTheDocument()
+
+    deferred.resolve()
+  })
+
+  it('does not carry Delete-disabled state over to a different watchlist', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    const growth = makeWatchlist({ id: 2, name: 'Growth', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech, growth])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByRole('button', { name: 'Delete Tech' })).toBeDisabled()
+
+    fireEvent.click(screen.getByText('Growth'))
+
+    expect(screen.getByRole('button', { name: 'Delete Growth' })).not.toBeDisabled()
+
+    deferred.resolve(tech)
+  })
+
+  it('never issues a delete request while blocked, however many times the button is clicked', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    const confirmButton = await screen.findByRole('button', { name: 'Confirm deleting Tech' })
+    fireEvent.click(confirmButton)
+    fireEvent.click(confirmButton)
+    fireEvent.click(confirmButton)
+
+    expect(deleteWatchlistMock).not.toHaveBeenCalled()
+
+    deferred.resolve(tech)
+  })
+})
+
 describe('WatchlistsPage - refresh races and failure recovery', () => {
   it('applies only the most recently triggered refresh even if an older one resolves later', async () => {
     const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
