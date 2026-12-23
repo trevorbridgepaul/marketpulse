@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Security, Watchlist } from '../api/types'
@@ -67,6 +68,19 @@ function createDeferred<T>() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+/** Renders exactly as main.tsx does -- StrictMode double-invokes this
+ * page's mount effects once, synchronously, in development. A plain
+ * `render(<WatchlistsPage />)` (used by every other test in this file)
+ * never exercises that path, which is exactly why the isMountedRef
+ * regression below was invisible to the rest of this suite. */
+function renderStrict() {
+  return render(
+    <StrictMode>
+      <WatchlistsPage />
+    </StrictMode>,
+  )
 }
 
 beforeEach(() => {
@@ -967,5 +981,216 @@ describe('WatchlistsPage - accessibility', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
     expect(screen.getByRole('button', { name: 'Confirm deleting Tech' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+  })
+})
+
+// Regression coverage for a confirmed bug: React StrictMode (active in
+// development via main.tsx) double-invokes this page's mount effects --
+// mount, simulated cleanup, simulated remount -- synchronously, once, on
+// first mount. `isMountedRef`'s cleanup set it to `false` on that
+// simulated cleanup, and nothing ever set it back to `true` on the
+// simulated remount, so it stayed `false` for the rest of the page's
+// real, visible lifetime. Every mutation handler's `if
+// (!isMountedRef.current) return` guard then treated the page as
+// already unmounted, silently skipping the state update that clears a
+// pending flag or applies a refresh -- even though the write itself (a
+// real POST/DELETE/PATCH) succeeded. A plain `render(<WatchlistsPage
+// />)`, used by every other test in this file, never exercises this
+// path (React only double-invokes effects under StrictMode), which is
+// exactly why none of them caught it.
+describe('WatchlistsPage - StrictMode safety (regression)', () => {
+  it('create resolves and clears pending under StrictMode', async () => {
+    getWatchlistsMock.mockResolvedValue([])
+    getSecuritiesMock.mockResolvedValue([])
+    const created = makeWatchlist({ id: 9, name: 'New List' })
+    createWatchlistMock.mockResolvedValue(created)
+
+    renderStrict()
+    await screen.findByText('No watchlists yet.')
+
+    getWatchlistsMock.mockResolvedValueOnce([created])
+
+    fireEvent.change(screen.getByLabelText('Watchlist name'), { target: { value: 'New List' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create watchlist' }))
+
+    await waitFor(() => expect(createWatchlistMock).toHaveBeenCalledWith('New List'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create watchlist' })).not.toBeDisabled())
+  })
+
+  it('rename resolves and clears pending under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    renameWatchlistMock.mockResolvedValue({ ...tech, name: 'Tech Renamed' })
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, name: 'Tech Renamed' }])
+
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(renameWatchlistMock).toHaveBeenCalledWith(1, 'Tech Renamed'))
+    await screen.findByText('Tech Renamed')
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled()
+  })
+
+  it('add resolves and clears pending under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    addWatchlistSecurityMock.mockResolvedValue({ ...tech, securities: [membership(AAPL)] })
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(AAPL)] }])
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(addWatchlistSecurityMock).toHaveBeenCalledWith(1, 1))
+    // "AAPL — Apple Inc." alone is ambiguous -- it also appears as the
+    // add-security dropdown's own option before anything is added, so
+    // this specifically checks for the post-add membership control,
+    // which only renders once the refresh has actually applied.
+    await screen.findByRole('button', { name: 'Remove AAPL from this watchlist' })
+  })
+
+  it('remove (204) resolves and exits "Removing…" under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    removeWatchlistSecurityMock.mockResolvedValue(undefined)
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(AAPL)] }])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removing MSFT from this watchlist' }))
+
+    await waitFor(() => expect(removeWatchlistSecurityMock).toHaveBeenCalledWith(1, 2))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Removing…' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /Remove MSFT/ })).not.toBeInTheDocument()
+  })
+
+  it('delete (204) resolves and exits "Deleting…" under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    deleteWatchlistMock.mockResolvedValue(undefined)
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockResolvedValueOnce([])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm deleting Tech' }))
+
+    await waitFor(() => expect(deleteWatchlistMock).toHaveBeenCalledWith(1))
+    await waitFor(() => expect(screen.queryByText('Deleting "Tech"…')).not.toBeInTheDocument())
+    expect(await screen.findByText('No watchlists yet.')).toBeInTheDocument()
+  })
+
+  it('a failed write under StrictMode still clears pending and shows the error', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    addWatchlistSecurityMock.mockRejectedValue(new ApiError('Security 1 is already in watchlist 1', 409, 'http'))
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(AAPL)] }])
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByText('Security 1 is already in watchlist 1')).toBeInTheDocument()
+    // Pending cleared -- the select is interactable again, not stuck
+    // disabled. (The "Add" button itself is separately, and correctly,
+    // disabled here because AAPL -- just selected -- is no longer an
+    // eligible option after the 409-triggered refresh; that's
+    // AddSecurityToWatchlist's own unrelated "nothing selected" rule,
+    // not the pending bug this test targets.)
+    await waitFor(() => expect(screen.getByLabelText('Add security')).not.toBeDisabled())
+  })
+
+  it('a rejected network request under StrictMode still clears pending', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    addWatchlistSecurityMock.mockRejectedValue(new ApiError('Failed to fetch', 0, 'network'))
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).not.toBeDisabled())
+  })
+
+  it('a write that succeeds but whose refresh fails is not reported as a failed write, under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    renameWatchlistMock.mockResolvedValue({ ...tech, name: 'Tech Renamed' })
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockRejectedValueOnce(new ApiError('network down', 0, 'network'))
+
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText(/Your last change was saved/)).toBeInTheDocument()
+    expect(document.querySelector('.watchlist-name-form__error')).not.toBeInTheDocument()
+    // Pending cleared -- Save is interactable again, not stuck disabled.
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled()
+  })
+
+  it('a subsequent successful manual refresh still works under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech' })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([])
+    renameWatchlistMock.mockResolvedValue({ ...tech, name: 'Tech Renamed' })
+
+    renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+
+    getWatchlistsMock.mockRejectedValueOnce(new ApiError('network down', 0, 'network'))
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText(/Your last change was saved/)
+
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, name: 'Tech Renamed' }])
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await screen.findByText('Tech Renamed')
+    expect(screen.queryByText(/Your last change was saved/)).not.toBeInTheDocument()
+  })
+
+  it('does not throw when unmounted while a write is unresolved under StrictMode', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const deferred = createDeferred<Watchlist>()
+    addWatchlistSecurityMock.mockReturnValue(deferred.promise)
+
+    const { unmount } = renderStrict()
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    unmount()
+    deferred.resolve(tech)
+    await Promise.resolve()
   })
 })

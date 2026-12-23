@@ -85,13 +85,27 @@ function WatchlistsPage() {
   // per-effect `active` flag used for the two reads below, but shared
   // across every mutation handler and the refresh helper, since none of
   // those originate inside an effect with its own cleanup.
+  //
+  // The effect body itself must set the ref back to `true`, not just
+  // `useRef(true)`'s initial value -- under React StrictMode (dev mode,
+  // e.g. `npm run dev` via main.tsx), this effect's cleanup runs once
+  // synchronously right after the first mount to simulate an unmount,
+  // then the effect re-runs to simulate the remount. A plain `let active
+  // = true` declared *inside* an effect (as the two reads below do) gets
+  // a fresh binding on that re-run and is unaffected; a `useRef`'s value
+  // persists across it, so without this line the cleanup's `= false`
+  // would never be undone and every mutation handler's `if
+  // (!isMountedRef.current) return` guard would then treat the page as
+  // permanently unmounted -- silently skipping the state update that
+  // clears a pending flag or applies a refresh, even though the page is
+  // actually still mounted and visible.
   const isMountedRef = useRef(true)
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
       isMountedRef.current = false
-    },
-    [],
-  )
+    }
+  }, [])
 
   // Monotonic counter guarding `refreshWatchlists` below: only the most
   // recently *triggered* refresh's result is ever applied, regardless of
