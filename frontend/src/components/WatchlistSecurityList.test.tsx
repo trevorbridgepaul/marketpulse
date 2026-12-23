@@ -105,4 +105,102 @@ describe('WatchlistSecurityList', () => {
 
     expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).toBeInTheDocument()
   })
+
+  describe('membershipBusy', () => {
+    it('disables a different row while membershipBusy is true, without calling onRemove', () => {
+      const onRemove = vi.fn()
+      render(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={onRemove}
+          pendingRemovalSecurityId={1}
+          membershipBusy
+        />,
+      )
+
+      const msftButton = screen.getByRole('button', { name: 'Remove MSFT from this watchlist' })
+      expect(msftButton).toBeDisabled()
+
+      fireEvent.click(msftButton)
+      expect(onRemove).not.toHaveBeenCalled()
+    })
+
+    it('still shows the actively-pending row as "Removing…", not as a disabled Remove button', () => {
+      render(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={vi.fn()}
+          pendingRemovalSecurityId={1}
+          membershipBusy
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: 'Removing…' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Remove AAPL from this watchlist' })).not.toBeInTheDocument()
+    })
+
+    it('disables every row when busy due to an operation elsewhere (e.g. an add), with no row pending removal', () => {
+      render(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={vi.fn()}
+          pendingRemovalSecurityId={null}
+          membershipBusy
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' })).toBeDisabled()
+    })
+
+    it('still allows cancelling an already-open confirmation while busy, since cancelling never calls the API', () => {
+      const onRemove = vi.fn()
+      const { rerender } = render(
+        <WatchlistSecurityList securities={[membership(AAPL), membership(MSFT)]} onRemove={onRemove} />,
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' }))
+      expect(screen.getByRole('button', { name: 'Confirm removing MSFT from this watchlist' })).toBeInTheDocument()
+
+      // Busy now flips true (e.g. AAPL's removal started in the meantime).
+      rerender(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={onRemove}
+          pendingRemovalSecurityId={1}
+          membershipBusy
+        />,
+      )
+
+      const cancelButton = screen.getByRole('button', { name: 'Cancel removing MSFT' })
+      expect(cancelButton).not.toBeDisabled()
+      fireEvent.click(cancelButton)
+
+      expect(onRemove).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' })).toBeDisabled()
+    })
+
+    it('re-enables every row once membershipBusy clears', () => {
+      const { rerender } = render(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={vi.fn()}
+          pendingRemovalSecurityId={1}
+          membershipBusy
+        />,
+      )
+
+      rerender(
+        <WatchlistSecurityList
+          securities={[membership(AAPL), membership(MSFT)]}
+          onRemove={vi.fn()}
+          pendingRemovalSecurityId={null}
+          membershipBusy={false}
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).not.toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' })).not.toBeDisabled()
+    })
+  })
 })

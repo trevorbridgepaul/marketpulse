@@ -14,12 +14,22 @@ interface WatchlistSecurityListProps {
    * or null/undefined if none. Removing this membership is never
    * described as deleting the Security itself -- only the membership. */
   pendingRemovalSecurityId?: number | null
+  /** Parent-owned: true whenever *any* membership operation (this
+   * removal, or an add elsewhere on the page) is in flight for this
+   * watchlist. Disables every row's Remove/Confirm-remove button except
+   * the one already shown mid-removal via `pendingRemovalSecurityId` --
+   * so a second row can't be clicked into starting (and silently
+   * failing) a removal the parent would reject anyway. Cancelling an
+   * already-open confirmation step stays available regardless, since
+   * that never calls the API. */
+  membershipBusy?: boolean
 }
 
 function WatchlistSecurityList({
   securities,
   onRemove,
   pendingRemovalSecurityId = null,
+  membershipBusy = false,
 }: WatchlistSecurityListProps) {
   // Only one row's confirmation step is ever open at a time; the step
   // collapses back to the base "Remove" state the instant Confirm is
@@ -32,7 +42,8 @@ function WatchlistSecurityList({
     return <DataStatus state="empty" message="This watchlist has no securities yet." />
   }
 
-  function handlePrimaryClick(securityId: number, isConfirming: boolean) {
+  function handlePrimaryClick(securityId: number, isConfirming: boolean, blocked: boolean) {
+    if (blocked) return
     if (!isConfirming) {
       setConfirmingSecurityId(securityId)
       return
@@ -46,6 +57,10 @@ function WatchlistSecurityList({
       {securities.map(({ security }) => {
         const isConfirming = confirmingSecurityId === security.id
         const isPending = pendingRemovalSecurityId === security.id
+        // Another security's add/remove is in flight for this watchlist
+        // -- this row can't start its own until that settles, even
+        // though it isn't the one currently pending.
+        const isBlockedByOtherOperation = membershipBusy && !isPending
 
         return (
           <li key={security.id} className="watchlist-security-list__item">
@@ -62,7 +77,8 @@ function WatchlistSecurityList({
                 <>
                   <button
                     type="button"
-                    onClick={() => handlePrimaryClick(security.id, isConfirming)}
+                    onClick={() => handlePrimaryClick(security.id, isConfirming, isBlockedByOtherOperation)}
+                    disabled={isBlockedByOtherOperation}
                     aria-label={
                       isConfirming
                         ? `Confirm removing ${security.symbol} from this watchlist`
