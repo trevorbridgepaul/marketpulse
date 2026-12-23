@@ -3,14 +3,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_db_session
+from app.models import Security, Watchlist
 from app.repositories.watchlist_repository import (
+    add_security_to_watchlist,
     create_watchlist,
     delete_watchlist,
     get_watchlist_by_id,
     list_watchlists,
+    remove_security_from_watchlist,
     rename_watchlist,
 )
 from app.schemas.watchlist import (
+    AddWatchlistSecurity,
     WatchlistCreate,
     WatchlistListResponse,
     WatchlistOut,
@@ -20,6 +24,7 @@ from app.schemas.watchlist import (
 router = APIRouter(prefix="/api/v1", tags=["watchlists"])
 
 _DUPLICATE_NAME_CONSTRAINT = "uq_watchlists_name"
+_DUPLICATE_MEMBERSHIP_CONSTRAINT = "uq_watchlist_securities_watchlist_security"
 
 
 def _constraint_name(error: IntegrityError) -> str | None:
@@ -35,6 +40,17 @@ def _duplicate_name_conflict(exc: IntegrityError, name: str) -> HTTPException | 
     if _constraint_name(exc) != _DUPLICATE_NAME_CONSTRAINT:
         return None
     return HTTPException(status_code=409, detail=f"A watchlist named {name!r} already exists")
+
+
+def _duplicate_membership_conflict(
+    exc: IntegrityError, watchlist_id: int, security_id: int
+) -> HTTPException | None:
+    if _constraint_name(exc) != _DUPLICATE_MEMBERSHIP_CONSTRAINT:
+        return None
+    return HTTPException(
+        status_code=409,
+        detail=f"Security {security_id} is already in watchlist {watchlist_id}",
+    )
 
 
 @router.get("/watchlists", response_model=WatchlistListResponse)
@@ -123,4 +139,65 @@ def delete_watchlist_route(watchlist_id: int, session: Session = Depends(get_db_
     if not deleted:
         raise HTTPException(
             status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
+        )
+
+
+@router.post("/watchlists/{watchlist_id}/securities", response_model=WatchlistOut, status_code=201)
+def add_watchlist_security_route(
+    watchlist_id: int,
+    payload: AddWatchlistSecurity,
+    session: Session = Depends(get_db_session),
+) -> WatchlistOut:
+    # Existence pre-checks exist only to give a precise, friendly 404 for
+    # each missing resource and to pick watchlist-not-found over
+    # security-not-found when both are missing. They are not what makes
+    # duplicate membership safe under concurrency -- that's entirely the
+    # job of `uq_watchlist_securities_watchlist_security`, caught below;
+    # a membership racing in between this check and the insert still
+    # raises IntegrityError and still becomes a 409, never a duplicate row.
+    if session.get(Watchlist, watchlist_id) is None:
+        raise HTTPException(
+            status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
+        )
+    if session.get(Security, payload.security_id) is None:
+        raise HTTPException(
+            status_code=404, detail=f"No security registered for id {payload.security_id!r}"
+        )
+    try:
+        add_security_to_watchlist(session, watchlist_id, payload.security_id)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        conflict = _duplicate_membership_conflict(exc, watchlist_id, payload.security_id)
+        if conflict is not None:
+            raise conflict from exc
+        raise
+    except Exception:
+        session.rollback()
+        raise
+    # Re-fetched for the same reason the write routes above do: a fresh,
+    # eagerly-loaded, deterministically-ordered `WatchlistOut` shape with
+    # no reliance on what's already attached to `session`'s identity map.
+    return get_watchlist_by_id(session, watchlist_id)
+
+
+@router.delete("/watchlists/{watchlist_id}/securities/{security_id}", status_code=204)
+def remove_watchlist_security_route(
+    watchlist_id: int, security_id: int, session: Session = Depends(get_db_session)
+) -> None:
+    if session.get(Watchlist, watchlist_id) is None:
+        raise HTTPException(
+            status_code=404, detail=f"No watchlist registered for id {watchlist_id!r}"
+        )
+    try:
+        removed = remove_security_from_watchlist(session, watchlist_id, security_id)
+        if removed:
+            session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    if not removed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Security {security_id} is not a member of watchlist {watchlist_id}",
         )

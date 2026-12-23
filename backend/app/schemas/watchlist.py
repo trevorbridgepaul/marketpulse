@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.security import SecurityOut
 
@@ -66,3 +66,12 @@ class WatchlistCreate(_WatchlistNamePayload):
 
 class WatchlistRename(_WatchlistNamePayload):
     pass
+
+
+class AddWatchlistSecurity(BaseModel):
+    """Request body for adding an existing, already-registered Security to
+    a watchlist by id -- deliberately no symbol-based lookup here; the
+    frontend already has ids from the existing securities registry.
+    """
+
+    security_id: int = Field(gt=0)

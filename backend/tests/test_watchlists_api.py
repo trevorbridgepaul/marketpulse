@@ -691,3 +691,451 @@ def test_delete_watchlist_route_leaves_repository_commit_free(
     db_session.rollback()
 
     assert get_watchlist_by_id(db_session, watchlist.id) is not None
+
+
+# --- POST /api/v1/watchlists/{watchlist_id}/securities ---
+
+
+def test_add_watchlist_security_success(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 201
+
+
+def test_add_watchlist_security_updated_watchlist_includes_security(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    symbols = [m["security"]["symbol"] for m in response.json()["securities"]]
+    assert symbols == ["AAPL"]
+
+
+def test_add_watchlist_security_added_at_is_serialized(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.json()["securities"][0]["added_at"] is not None
+
+
+def test_add_multiple_watchlist_securities(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    aapl = _make_security(db_session, "AAPL")
+    msft = _make_security(db_session, "MSFT")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    client.post(f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": aapl.id})
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": msft.id}
+    )
+
+    symbols = {m["security"]["symbol"] for m in response.json()["securities"]}
+    assert symbols == {"AAPL", "MSFT"}
+
+
+def test_add_watchlist_security_preserves_deterministic_order(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    msft = _make_security(db_session, "MSFT")
+    aapl = _make_security(db_session, "AAPL")
+    nvda = _make_security(db_session, "NVDA")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    client.post(f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": msft.id})
+    client.post(f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": aapl.id})
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": nvda.id}
+    )
+
+    symbols = [m["security"]["symbol"] for m in response.json()["securities"]]
+    assert symbols == ["MSFT", "AAPL", "NVDA"]
+
+
+def test_add_watchlist_security_unknown_watchlist_returns_404(client, db_session) -> None:
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        "/api/v1/watchlists/999999/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 404
+
+
+def test_add_watchlist_security_unknown_security_returns_404(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": 999999}
+    )
+
+    assert response.status_code == 404
+
+
+def test_add_watchlist_security_both_unknown_reports_watchlist_first(client) -> None:
+    response = client.post("/api/v1/watchlists/999999/securities", json={"security_id": 888888})
+
+    assert response.status_code == 404
+    assert "watchlist" in response.json()["detail"].lower()
+
+
+def test_add_watchlist_security_duplicate_returns_409(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 409
+
+
+def test_add_watchlist_security_duplicate_constraint_enforced_leaves_one_row(
+    client, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    first = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+    second = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert len(found.securities) == 1
+
+
+def test_add_watchlist_security_repeated_attempts_cannot_create_duplicate_rows(
+    client, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    responses = [
+        client.post(
+            f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+        )
+        for _ in range(5)
+    ]
+
+    assert [r.status_code for r in responses] == [201, 409, 409, 409, 409]
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert len(found.securities) == 1
+
+
+def test_add_watchlist_security_allows_inactive_security(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    security.is_active = False
+    db_session.flush()
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 201
+    assert response.json()["securities"][0]["security"]["is_active"] is False
+
+
+def test_add_watchlist_security_invalid_security_id_returns_422(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": "not-an-id"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_add_watchlist_security_zero_id_returns_422(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": 0})
+
+    assert response.status_code == 422
+
+
+def test_add_watchlist_security_negative_id_returns_422(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": -1}
+    )
+
+    assert response.status_code == 422
+
+
+def test_add_watchlist_security_invalid_id_does_not_persist(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    client.post(f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": -1})
+
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert found.securities == []
+
+
+# --- DELETE /api/v1/watchlists/{watchlist_id}/securities/{security_id} ---
+
+
+def test_remove_watchlist_security_success(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+
+    assert response.status_code == 204
+
+
+def test_remove_watchlist_security_has_empty_response_body(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+
+    assert response.content == b""
+
+
+def test_remove_watchlist_security_unknown_watchlist_returns_404(client, db_session) -> None:
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.delete(f"/api/v1/watchlists/999999/securities/{security.id}")
+
+    assert response.status_code == 404
+
+
+def test_remove_watchlist_security_unknown_membership_returns_404(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+
+    assert response.status_code == 404
+
+
+def test_remove_watchlist_security_preserves_the_security(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+
+    assert db_session.get(Security, security.id) is not None
+
+
+def test_remove_watchlist_security_preserves_other_members(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    aapl = _make_security(db_session, "AAPL")
+    msft = _make_security(db_session, "MSFT")
+    add_security_to_watchlist(db_session, watchlist.id, aapl.id)
+    add_security_to_watchlist(db_session, watchlist.id, msft.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{aapl.id}")
+
+    assert response.status_code == 204
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert [m.security.symbol for m in found.securities] == ["MSFT"]
+
+
+def test_remove_watchlist_security_preserves_watchlist_itself(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert found.name == "Tech Leaders"
+
+
+# --- add then remove across requests (see module docstring on what this
+# does and does not prove) ---
+
+
+def test_add_then_remove_security_across_requests(client, db_session) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    add_response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+    assert add_response.status_code == 201
+
+    remove_response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+    assert remove_response.status_code == 204
+
+    get_response = client.get(f"/api/v1/watchlists/{watchlist.id}")
+    assert get_response.json()["securities"] == []
+
+
+# --- membership transaction safety ---
+
+
+def test_add_watchlist_security_route_leaves_repository_commit_free(
+    monkeypatch, client, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+    monkeypatch.setattr(db_session, "commit", lambda: None)
+
+    response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+    assert response.status_code == 201
+
+    db_session.rollback()
+
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert found.securities == []
+
+
+def test_remove_watchlist_security_route_leaves_repository_commit_free(
+    monkeypatch, client, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+    monkeypatch.setattr(db_session, "commit", lambda: None)
+
+    response = client.delete(f"/api/v1/watchlists/{watchlist.id}/securities/{security.id}")
+    assert response.status_code == 204
+
+    db_session.rollback()
+
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert [m.security.symbol for m in found.securities] == ["AAPL"]
+
+
+def test_add_watchlist_security_commit_failure_leaves_no_partial_persistence(
+    monkeypatch, client_allowing_server_errors, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    def _raise_on_commit():
+        raise OperationalError("COMMIT", {}, Exception("simulated: commit failed"))
+
+    monkeypatch.setattr(db_session, "commit", _raise_on_commit)
+
+    response = client_allowing_server_errors.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 500
+    db_session.rollback()
+    found = get_watchlist_by_id(db_session, watchlist.id)
+    assert found is not None
+    assert found.securities == []
+
+
+def test_add_watchlist_security_unrelated_integrity_error_is_not_reported_as_409(
+    monkeypatch, client_allowing_server_errors, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    def _raise_unrelated_integrity_error(_session, _watchlist_id, _security_id):
+        raise IntegrityError("INSERT", {}, _FakeDbApiError("some_other_constraint"))
+
+    monkeypatch.setattr(
+        "app.routes.watchlists.add_security_to_watchlist", _raise_unrelated_integrity_error
+    )
+
+    response = client_allowing_server_errors.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 500
+
+
+def test_add_watchlist_security_unexpected_database_error_leaves_session_usable(
+    monkeypatch, client_allowing_server_errors, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    def _raise_operational_error(_session, _watchlist_id, _security_id):
+        raise OperationalError("INSERT", {}, Exception("simulated: connection reset"))
+
+    monkeypatch.setattr("app.routes.watchlists.add_security_to_watchlist", _raise_operational_error)
+
+    response = client_allowing_server_errors.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+
+    assert response.status_code == 500
+    # A further write through the same session must succeed outright --
+    # proof the session isn't stuck in a failed-transaction state.
+    create_watchlist(db_session, name="Still Usable")
+    db_session.flush()
+
+
+def test_add_watchlist_security_conflict_leaves_session_usable_for_next_request(
+    client, db_session
+) -> None:
+    watchlist = create_watchlist(db_session, name="Tech Leaders")
+    security = _make_security(db_session, "AAPL")
+    add_security_to_watchlist(db_session, watchlist.id, security.id)
+    db_session.commit()  # releases only the outer SAVEPOINT -- see conftest.py
+
+    conflict_response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": security.id}
+    )
+    assert conflict_response.status_code == 409
+
+    other_security = _make_security(db_session, "MSFT")
+    db_session.flush()
+    next_response = client.post(
+        f"/api/v1/watchlists/{watchlist.id}/securities", json={"security_id": other_security.id}
+    )
+
+    assert next_response.status_code == 201
