@@ -43,9 +43,9 @@ backend or the frontend.
 graph LR
     subgraph Running Today
         FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics;<br/>compare: 2-5 securities, shared-baseline return chart)"]
-        BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities)"]
+        BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities,<br/>/api/v1/watchlists CRUD + membership -- no frontend yet)"]
         CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
-        DB["PostgreSQL 16<br/>(securities, daily_price_bars)"]
+        DB["PostgreSQL 16<br/>(securities, daily_price_bars,<br/>watchlists, watchlist_securities)"]
     end
 
     ALPACA["Alpaca Market Data API"]
@@ -59,9 +59,10 @@ graph LR
 ## Currently Implemented Components
 
 - **FastAPI application** (`backend/app/main.py`, `backend/app/routes/`):
-  exposes `GET /health` and read-only `/api/v1/securities` routes (list,
-  get-by-symbol, daily-bars history) that call into the repository layer
-  described below.
+  exposes `GET /health`, read-only `/api/v1/securities` routes (list,
+  get-by-symbol, daily-bars history), and the full `/api/v1/watchlists`
+  CRUD and membership routes described below, all calling into their
+  respective repository layers.
 - **React frontend** (`frontend/src/`): a dashboard shell
   (`AppShell`/`DashboardPage` and supporting components) that fetches
   registered securities and historical daily bars from the routes above
@@ -110,10 +111,23 @@ graph LR
   downgrades blocked against the development target. Schema design and
   its constraints are documented in
   [ADR 002](decisions/002-market-data-schema.md).
+- **Watchlist schema** (`backend/alembic/versions/c938ca159e61_...py`):
+  a second, purely additive Alembic migration creates `watchlists` and
+  `watchlist_securities` — named groups of registered securities, with
+  watchlist names enforced unique and non-blank, `(watchlist_id,
+  security_id)` membership enforced unique, `ON DELETE CASCADE` from a
+  watchlist to its memberships, and `ON DELETE RESTRICT` from a
+  membership to its referenced security. Applied to the test database
+  via the same `-x target=test` convention as above; **not yet applied
+  to the development database** — `alembic -x target=dev upgrade head`
+  must be run before these tables exist there. Schema design and
+  alternatives are documented in
+  [ADR 004](decisions/004-watchlist-schema-and-membership.md).
 - **SQLAlchemy ORM models** (`backend/app/models/`): `Security` and
-  `DailyPriceBar`, mapped to the migrated schema, with `CHECK`,
-  `UNIQUE`, and foreign-key constraints enforced by PostgreSQL itself
-  — verified directly, not just declared in Python.
+  `DailyPriceBar`, plus `Watchlist` and `WatchlistSecurity` mapped to
+  the watchlist schema above, with `CHECK`, `UNIQUE`, and foreign-key
+  constraints enforced by PostgreSQL itself — verified directly, not
+  just declared in Python.
 - **Database connection and session management**
   (`backend/app/database.py`): a shared SQLAlchemy engine and a
   `session_scope`/`get_session` contract in which the caller — never
@@ -126,6 +140,33 @@ graph LR
   `get_daily_price_bars`; `create_security` and `upsert_daily_price_bar`
   remain write-path functions reached only via the ingestion service and
   CLI below, not any route.
+- **Watchlist repository** (`backend/app/repositories/watchlist_repository.py`):
+  `create_watchlist`, `get_watchlist_by_id`, `list_watchlists`,
+  `rename_watchlist`, `delete_watchlist`, `add_security_to_watchlist`,
+  and `remove_security_from_watchlist` — following the same
+  commit-free, no-business-logic convention as the repository layer
+  above. `get_watchlist_by_id` and `list_watchlists` eagerly load each
+  watchlist's memberships and their referenced securities via
+  `selectinload` (a flat two extra queries regardless of membership
+  count, never N+1), then sort the already-loaded membership collection
+  by `(added_at, id)` in Python for a deterministic response order —
+  `list.sort()` does not mark the collection dirty, so this never
+  triggers a write.
+- **Watchlist routes and schemas** (`backend/app/routes/watchlists.py`,
+  `backend/app/schemas/watchlist.py`): seven REST endpoints under
+  `/api/v1/watchlists` — `GET`/`POST` on the collection, `GET`/`PATCH`/
+  `DELETE` on one watchlist by id, and `POST`/`DELETE` under
+  `/api/v1/watchlists/{id}/securities` for adding or removing a single
+  security's membership. These are the project's first write-capable
+  routes: each `POST`/`PATCH`/`DELETE` route calls its repository
+  function, then commits only after that call succeeds, and builds its
+  response only after that commit. A unique-name or unique-membership
+  `IntegrityError` (identified by the violated constraint's name) is
+  rolled back and translated to a 409; an unknown watchlist or security
+  is reported as 404 before any write is attempted; every other failure
+  is rolled back and re-raised unchanged. See
+  [ADR 004](decisions/004-watchlist-schema-and-membership.md) for the
+  full transaction-ownership rationale.
 - **Alpaca provider client** (`backend/app/providers/alpaca_client.py`):
   `AlpacaBarsClient` — historical daily stock bars, with complete
   pagination, cycle/max-page safeguards, and bounded retry with backoff
@@ -161,7 +202,10 @@ As real functionality is added, backend code is organized into layers
 
 - **`routes/`** — HTTP request/response handling only: parsing input,
   returning status codes, no business logic. *Implemented:* read-only
-  `/api/v1/securities` routes (`backend/app/routes/securities.py`).
+  `/api/v1/securities` routes (`backend/app/routes/securities.py`) and
+  the full `/api/v1/watchlists` CRUD and membership routes
+  (`backend/app/routes/watchlists.py`) — the project's first
+  write-capable routes, owning their own commit/rollback.
 - **`services/`** — business logic. *Implemented:* `ingest_daily_bars`
   (`backend/app/services/ingestion_service.py`), composing the
   provider client, transformation layer, and repository layer. No
@@ -169,7 +213,9 @@ As real functionality is added, backend code is organized into layers
   `backend/scripts/market_data_cli.py`.
 - **`repositories/`** — database access via SQLAlchemy; no business
   logic, no HTTP concerns. *Implemented:* `get_security_by_symbol`,
-  `create_security`, `get_daily_price_bars`, `upsert_daily_price_bar`.
+  `create_security`, `get_daily_price_bars`, `upsert_daily_price_bar`,
+  and the full watchlist repository
+  (`backend/app/repositories/watchlist_repository.py`) listed above.
 - **`providers/`** — external API integration (Alpaca), isolated
   behind an interface so it can be mocked in tests. *Implemented:*
   `AlpacaBarsClient`. Not yet exercised against the real Alpaca API.
@@ -233,18 +279,57 @@ for it:
    with no usable data, or whose request failed outright, are excluded
    and reported, never silently dropped or forward-filled.
 
+## Watchlist Request Flow
+
+Unlike the ingestion flow above (still partially unbuilt) and the
+comparison flow (entirely client-side), the watchlist backend is fully
+implemented end to end today — it is simply not yet wired to any
+frontend. A request to any of the seven `/api/v1/watchlists` routes
+flows as:
+
+1. An HTTP request arrives at the route
+   (`backend/app/routes/watchlists.py`).
+2. FastAPI validates the request body against the route's Pydantic
+   schema (`backend/app/schemas/watchlist.py`) before the route body
+   ever runs — e.g. a blank/whitespace-only `name` or a non-positive
+   `security_id` is rejected with a 422 at this step.
+3. The route calls the corresponding function in the watchlist
+   repository (`backend/app/repositories/watchlist_repository.py`),
+   which issues plain SQLAlchemy statements against PostgreSQL and
+   never commits or rolls back itself.
+4. For a write route (`POST`/`PATCH`/`DELETE`), the route commits only
+   after that repository call succeeds. A duplicate-name or
+   duplicate-membership `IntegrityError` (identified by the violated
+   constraint's name) is rolled back and translated to a 409; a
+   watchlist or security that doesn't exist is reported as a 404
+   before any write is attempted; any other failure is rolled back and
+   re-raised unchanged, never swallowed or mis-reported as a conflict.
+5. The response is serialized from a fresh, eagerly-loaded `Watchlist`
+   (re-fetched via `get_watchlist_by_id` after a successful write, so
+   the response never depends on an attribute SQLAlchemy expired at
+   commit) into the matching Pydantic response schema — `WatchlistOut`,
+   with its nested, deterministically-ordered `securities`, or
+   `WatchlistListResponse` for the collection route.
+
+No frontend code calls any of these routes yet — the watchlist
+frontend remains planned (see the README's Planned section).
+
 ## Testing Strategy
 
 - **Backend:** pytest. Route-level tests via FastAPI's `TestClient`
-  remain limited to the `/health` check, since no business routes
-  exist yet. PostgreSQL integration tests (`backend/tests/`) run
-  against a real, dedicated test database and verify two things: that
-  the database's own constraints (uniqueness, foreign keys, OHLCV
+  cover `/health`, the read-only `/api/v1/securities` routes, and all
+  seven `/api/v1/watchlists` routes — including status codes,
+  validation, nested-response serialization, N+1-query avoidance, and
+  the watchlist write routes' commit/rollback and constraint-conflict
+  behavior specifically. PostgreSQL integration tests (`backend/tests/`)
+  run against a real, dedicated test database and verify two things:
+  that the database's own constraints (uniqueness, foreign keys, OHLCV
   `CHECK` constraints) are actually enforced, not just declared in the
-  ORM; and that each repository function behaves correctly against
-  real PostgreSQL. A transactional test fixture opens one connection
-  and one outer transaction per test and always rolls it back at
-  teardown, so no test leaves persisted data behind.
+  ORM; and that each repository function — including the watchlist
+  repository — behaves correctly against real PostgreSQL. A
+  transactional test fixture opens one connection and one outer
+  transaction per test and always rolls it back at teardown, so no
+  test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
   output against props rather than implementation details.
 - **CI:** the backend job provisions a PostgreSQL service container,

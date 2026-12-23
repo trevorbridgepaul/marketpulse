@@ -39,7 +39,12 @@ actually ingested, and the React dashboard calls them directly to
 render an interactive historical price chart and a performance
 metrics panel over the selected range. A separate Compare view lets a
 user select 2–5 registered securities and see their cumulative
-percentage returns plotted on one shared-baseline chart; real-time
+percentage returns plotted on one shared-baseline chart. A persistent,
+PostgreSQL-backed watchlist backend — seven REST endpoints to create,
+list, retrieve, rename, and delete named watchlists and to manage
+which registered securities belong to one — is also implemented and
+tested, but reachable only by calling the API directly; no frontend UI
+for it exists yet (see Implemented and Planned, below). Real-time
 streaming is still planned.
 
 ### Implemented
@@ -108,6 +113,27 @@ streaming is still planned.
   actually enforced, and that the repository functions behave
   correctly against a real database, using an isolated transactional
   test fixture that leaves no persisted rows behind
+- A persistent, PostgreSQL-backed watchlist backend
+  (`backend/app/models/watchlist.py`, `watchlist_security.py`,
+  `backend/app/repositories/watchlist_repository.py`,
+  `backend/app/routes/watchlists.py`): seven REST endpoints under
+  `/api/v1/watchlists` — create, list, retrieve by id, rename, and
+  delete a watchlist, plus add and remove a registered security's
+  membership in one. Watchlist names are enforced unique and
+  non-blank, and a security can belong to a given watchlist at most
+  once, both enforced by PostgreSQL constraints rather than only
+  application code. Request validation and error handling are
+  consistent across all seven endpoints — 422 for invalid input, 404
+  for an unknown watchlist or security, 409 for a duplicate name or
+  duplicate membership — and every write commits only after its
+  repository call succeeds, with the session rolled back on any
+  failure. Schema design and the transaction-ownership convention are
+  documented in
+  [ADR 004](docs/decisions/004-watchlist-schema-and-membership.md).
+  Covered by 131 of the project's 498 backend tests (repository,
+  database-constraint, and FastAPI integration tests together). **No
+  frontend UI exists for this yet** — see
+  [Planned](#planned-not-yet-implemented), below.
 - An Alpaca Market Data API client (`backend/app/providers/`): a
   synchronous `httpx`-based client for historical daily stock bars,
   with complete pagination, cycle/max-page safeguards, and bounded
@@ -148,7 +174,12 @@ streaming is still planned.
   — an interactive line chart and a performance-metrics panel are
   already implemented (see above); richer chart types and indicators
   are not
-- Watchlists, portfolio analytics, and news
+- A frontend UI for watchlists — the backend (seven REST endpoints,
+  persisted in PostgreSQL) is implemented and tested (see Implemented,
+  above, and [ADR 004](docs/decisions/004-watchlist-schema-and-membership.md));
+  no dashboard UI exists yet to create, view, or manage a watchlist, or
+  to add/remove a security from one
+- Portfolio analytics and news
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only
 
@@ -517,7 +548,7 @@ marketpulse/
 │   │   ├── main.py          # App instance, /health route
 │   │   ├── config.py        # Settings (env-driven database config)
 │   │   ├── database.py      # SQLAlchemy engine/session management
-│   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar)
+│   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar, Watchlist, WatchlistSecurity)
 │   │   └── repositories/     # Database access functions
 │   ├── alembic/              # Database migrations
 │   ├── scripts/               # market_data_cli.py, backfill_runner.py
