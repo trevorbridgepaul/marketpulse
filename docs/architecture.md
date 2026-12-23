@@ -29,7 +29,13 @@ user-selected securities and renders their cumulative percentage
 returns, normalized to a single shared baseline date, on one chart
 (`ComparisonChart`) — no new backend route or endpoint exists for
 this; it reuses the same read-only daily-bars data already served for
-the dashboard. Real-time streaming is still planned.
+the dashboard. A third page, `WatchlistsPage`, reachable via the same
+navigation (now Dashboard/Compare/Watchlists), calls the seven
+`/api/v1/watchlists` routes through a separate typed client
+(`watchlistsApi.ts`) that shares its HTTP/error-handling plumbing
+(`httpClient.ts`) with the market-data client above — see
+[Watchlist Request Flow](#watchlist-request-flow) below for the full
+path. Real-time streaming is still planned.
 
 A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
@@ -42,8 +48,8 @@ backend or the frontend.
 ```mermaid
 graph LR
     subgraph Running Today
-        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics;<br/>compare: 2-5 securities, shared-baseline return chart)"]
-        BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities,<br/>/api/v1/watchlists CRUD + membership -- no frontend yet)"]
+        FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics;<br/>compare: 2-5 securities, shared-baseline return chart;<br/>watchlists: create/rename/delete, add/remove membership)"]
+        BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities,<br/>/api/v1/watchlists CRUD + membership)"]
         CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars,<br/>watchlists, watchlist_securities)"]
     end
@@ -79,9 +85,14 @@ graph LR
   themselves (`frontend/src/lib/performanceMetrics.ts`) are pure
   TypeScript using scaled `bigint` fixed-point arithmetic, never
   `Number`/`parseFloat`, to avoid floating-point error in financial
-  calculations. `AppShell`'s Dashboard/Compare navigation switches
-  between `DashboardPage` and a second page, `ComparisonPage`
-  (`frontend/src/pages/ComparisonPage.tsx`), described next.
+  calculations. `AppShell`'s Dashboard/Compare/Watchlists navigation
+  switches between `DashboardPage`, a second page, `ComparisonPage`
+  (`frontend/src/pages/ComparisonPage.tsx`, described next), and a
+  third, `WatchlistsPage` (`frontend/src/pages/WatchlistsPage.tsx`,
+  described further below). `activeView` is owned by `App.tsx`, not
+  `AppShell`; only one page is ever mounted at a time, and switching
+  views unmounts the outgoing page rather than preserving its state —
+  there is no React Router dependency anywhere in the frontend.
 - **Multi-security comparison** (`frontend/src/pages/ComparisonPage.tsx`
   and supporting components): the user selects 2–5 registered securities
   (`ComparisonSecuritySelector`) and an applied date range; `ComparisonPage`
@@ -102,6 +113,22 @@ graph LR
   the same scaled `bigint` fixed-point helpers
   (`frontend/src/lib/decimal.ts`) that back `performanceMetrics.ts`, kept
   as a shared module rather than duplicated between the two features.
+- **Watchlists frontend** (`frontend/src/pages/WatchlistsPage.tsx` and
+  four reusable components: `WatchlistList`, `WatchlistNameForm`,
+  `WatchlistSecurityList`, `AddSecurityToWatchlist`): the third page,
+  calling the seven `/api/v1/watchlists` routes through
+  `frontend/src/api/watchlistsApi.ts`. `WatchlistsPage` owns the
+  watchlist list, the securities registry, the selected watchlist id,
+  and every mutation's pending/error state; the four components are
+  presentational and controlled, each taking its data and pending/error
+  state as props and delegating every write back up to a page-owned
+  handler rather than calling the API client itself. See
+  [Reusable Watchlist Components](#reusable-watchlist-components),
+  [Watchlist Request Flow](#watchlist-request-flow), and
+  [Asynchronous State and Concurrency](#asynchronous-state-and-concurrency)
+  below for the full design, and
+  [ADR 005](decisions/005-watchlists-frontend.md) for the decisions
+  behind it.
 - **PostgreSQL** (`docker-compose.yml`): a local Postgres 16 container
   with a named volume for persistence.
 - **Database schema** (`backend/alembic/versions/`): one Alembic
@@ -117,10 +144,10 @@ graph LR
   watchlist names enforced unique and non-blank, `(watchlist_id,
   security_id)` membership enforced unique, `ON DELETE CASCADE` from a
   watchlist to its memberships, and `ON DELETE RESTRICT` from a
-  membership to its referenced security. Applied to the test database
-  via the same `-x target=test` convention as above; **not yet applied
-  to the development database** — `alembic -x target=dev upgrade head`
-  must be run before these tables exist there. Schema design and
+  membership to its referenced security. Applied to both the test and
+  development databases via the same `-x target=dev|test` convention
+  as above — confirmed at head (`c938ca159e61`) on this project's own
+  local development database. Schema design and
   alternatives are documented in
   [ADR 004](decisions/004-watchlist-schema-and-membership.md).
 - **SQLAlchemy ORM models** (`backend/app/models/`): `Security` and
@@ -279,40 +306,221 @@ for it:
    with no usable data, or whose request failed outright, are excluded
    and reported, never silently dropped or forward-filled.
 
+## Application Navigation
+
+`App.tsx` owns the single piece of navigation state, `activeView:
+AppView` (`'dashboard' | 'compare' | 'watchlists'`), and passes it to
+`AppShell`, which renders the three navigation buttons and marks the
+active one with `aria-current="page"`. `AppShell` holds no navigation
+state itself — it only renders what `App.tsx` tells it to and calls
+back `onNavigate` on a click. Exactly one page (`DashboardPage`,
+`ComparisonPage`, or `WatchlistsPage`) is mounted at a time,
+conditionally rendered from `activeView`; there is no React Router
+dependency, no URL-based routing, and no browser-history integration
+anywhere in the frontend. Switching views always unmounts the
+outgoing page and mounts the new one fresh — a page's own local state
+(selections, drafts, in-progress mutations' visual state) is never
+preserved across a switch, the same convention `DashboardPage`/
+`ComparisonPage` already established before Watchlists existed. A
+full browser reload resets `activeView` to its initial value,
+`'dashboard'`, regardless of which view was active before the reload.
+
+## WatchlistsPage
+
+`WatchlistsPage` (`frontend/src/pages/WatchlistsPage.tsx`) is the
+single owner of every piece of state the Watchlists view needs:
+
+- The watchlist list and the securities registry, each fetched once on
+  mount via its own effect, independently of the other — a securities
+  load failure never hides an already-loaded watchlist list, it only
+  disables the add-security control.
+- `selectedWatchlistId: number | null`, never auto-selected.
+- The selected watchlist's own detail, *derived* rather than
+  separately fetched: `watchlists.find(w => w.id ===
+  selectedWatchlistId)`. The list endpoint already returns each
+  watchlist's full nested `securities`, so there is no second,
+  per-watchlist `GET` — see [Watchlist Request
+  Flow](#watchlist-request-flow) below.
+- Mutation pending/error state for every operation — create, rename,
+  delete, add, remove — each tracked in its own `Record` keyed by
+  watchlist id (and, for membership operations, carrying the specific
+  security id involved), not one global "something is happening" flag.
+- Refresh/reconciliation state: a `refreshState` distinct from any
+  individual mutation's own pending/error, plus a monotonic sequence
+  counter guarding against an out-of-order refresh response — see
+  [Asynchronous State and
+  Concurrency](#asynchronous-state-and-concurrency) below.
+
+The four reusable components below render purely from the props
+`WatchlistsPage` passes down; none of them fetches data or calls the
+API client itself.
+
+## Reusable Watchlist Components
+
+Four presentational, controlled components, each used only by
+`WatchlistsPage` (`frontend/src/components/`):
+
+- **`WatchlistList`** — the watchlist list and selection control.
+  Fully controlled: `watchlists` and `selectedWatchlistId` are props,
+  `onSelect` is its only way of communicating a change; it holds no
+  state of its own.
+- **`WatchlistNameForm`** — one component for both create and rename
+  (`mode: 'create' | 'rename'`). The text being typed (`draft`) is
+  local state — a pure UI-editing concern with no server outcome of
+  its own — while `pending` and `error` are props the page owns, since
+  only the page knows the real outcome of the in-flight request. This
+  split is what lets a failed submission preserve the user's draft
+  automatically: nothing resets `draft` except the user typing or
+  explicitly cancelling.
+- **`WatchlistSecurityList`** — the selected watchlist's membership
+  list, with an inline two-step Remove/Confirm-remove control per row
+  (no `window.confirm()`, no modal). `pendingRemovalSecurityId` and
+  `membershipBusy` are page-owned props; which row's confirmation step
+  is currently open is local state.
+- **`AddSecurityToWatchlist`** — a controlled `<select>` of securities
+  not already in the current watchlist, plus an Add button. Which
+  security is selected is local state, derived back to "nothing
+  selected" automatically once that security becomes ineligible (i.e.
+  once it is actually added) rather than reset by an effect.
+
+## Watchlist API Infrastructure
+
+`frontend/src/api/httpClient.ts` is a shared module used by both
+`marketDataApi.ts` and `watchlistsApi.ts`: one `ApiError` class
+(`status` plus `kind: 'network' | 'http' | 'validation'`), one
+`request()` fetch wrapper supporting `GET`/`POST`/`PATCH`/`DELETE` and
+an optional JSON body, and the generic runtime-validation primitives
+(`isPlainObject`, `isSafeInteger`, `malformed`, `withValidationError`)
+both clients build their own shape-specific validators on top of.
+
+`frontend/src/api/watchlistsApi.ts` exposes one typed function per
+endpoint (`getWatchlists`, `getWatchlist`, `createWatchlist`,
+`renameWatchlist`, `deleteWatchlist`, `addWatchlistSecurity`,
+`removeWatchlistSecurity`). Every successful response is validated
+field-by-field before being trusted — including each nested
+`Security`, reusing `marketDataApi.ts`'s own `assertSecurity` rather
+than a second, separately maintained validator for the same shape —
+so a backend regression surfaces as a clear `ApiError`, never silently
+malformed data reaching the UI.
+
+Error handling: a 404/409 response carries a plain string `detail`; a
+422 response carries FastAPI's array-of-validation-errors shape. Both
+are normalized into one clean, human-readable `ApiError.message` by
+`httpClient.ts`'s shared error-detail extraction, so the page never
+branches on which shape a given failure used, and a malformed or
+unrecognized error payload falls back to a generic, status-based
+message rather than ever rendering a raw object. A network failure
+(no response at all) becomes an `ApiError` with `status: 0, kind:
+'network'`.
+
+204 No Content (both `DELETE` routes) is detected by status code alone
+and never passed to `response.json()` — attempting to parse an empty
+body as JSON would itself throw and be misread as a malformed
+response.
+
 ## Watchlist Request Flow
 
-Unlike the ingestion flow above (still partially unbuilt) and the
-comparison flow (entirely client-side), the watchlist backend is fully
-implemented end to end today — it is simply not yet wired to any
-frontend. A request to any of the seven `/api/v1/watchlists` routes
-flows as:
+The watchlist feature is implemented end to end today, frontend and
+backend alike. A create/rename/add/remove/delete action flows as:
 
-1. An HTTP request arrives at the route
-   (`backend/app/routes/watchlists.py`).
-2. FastAPI validates the request body against the route's Pydantic
-   schema (`backend/app/schemas/watchlist.py`) before the route body
-   ever runs — e.g. a blank/whitespace-only `name` or a non-positive
+1. A user action (a form submit, a confirm click) calls a page-owned
+   handler in `WatchlistsPage` (e.g. `handleCreate`, `handleRename`,
+   `handleAddSecurity`).
+2. The handler sets that operation's pending slot, then calls the
+   matching typed function in `watchlistsApi.ts`.
+3. The API client issues the request (`POST`/`PATCH`/`DELETE`) via the
+   shared `httpClient.ts`, with a JSON body where applicable.
+4. FastAPI validates the request against the route's Pydantic schema
+   (`backend/app/schemas/watchlist.py`) before the route body ever
+   runs — e.g. a blank/whitespace-only `name` or a non-positive
    `security_id` is rejected with a 422 at this step.
-3. The route calls the corresponding function in the watchlist
+5. The route calls the corresponding function in the watchlist
    repository (`backend/app/repositories/watchlist_repository.py`),
    which issues plain SQLAlchemy statements against PostgreSQL and
    never commits or rolls back itself.
-4. For a write route (`POST`/`PATCH`/`DELETE`), the route commits only
-   after that repository call succeeds. A duplicate-name or
-   duplicate-membership `IntegrityError` (identified by the violated
-   constraint's name) is rolled back and translated to a 409; a
+6. For a write route, the route commits only after that repository
+   call succeeds. A duplicate-name or duplicate-membership
+   `IntegrityError` is rolled back and translated to a 409; a
    watchlist or security that doesn't exist is reported as a 404
    before any write is attempted; any other failure is rolled back and
    re-raised unchanged, never swallowed or mis-reported as a conflict.
-5. The response is serialized from a fresh, eagerly-loaded `Watchlist`
-   (re-fetched via `get_watchlist_by_id` after a successful write, so
-   the response never depends on an attribute SQLAlchemy expired at
-   commit) into the matching Pydantic response schema — `WatchlistOut`,
-   with its nested, deterministically-ordered `securities`, or
-   `WatchlistListResponse` for the collection route.
+7. The HTTP response reaches the frontend: a 2xx body is validated
+   field-by-field by `watchlistsApi.ts` before being trusted; a 204 is
+   never parsed as JSON; an error response's `detail` is normalized
+   into one clean `ApiError.message`.
+8. On success, the handler clears that operation's pending slot, then
+   calls the shared `refreshWatchlists()` helper — never on failure,
+   where the slot instead records the error message for display next
+   to the control that triggered it.
+9. `refreshWatchlists()` issues a fresh `GET /api/v1/watchlists` and,
+   guarded by the sequence counter described in [Asynchronous State
+   and Concurrency](#asynchronous-state-and-concurrency) below,
+   replaces the authoritative `watchlists` state with its result.
+10. React re-renders: the selected watchlist's detail (name, rename
+    form, membership list, add-security choices) is re-derived from
+    that freshly authoritative list, not patched locally — there is no
+    optimistic update anywhere in this flow.
 
-No frontend code calls any of these routes yet — the watchlist
-frontend remains planned (see the README's Planned section).
+A plain read (selecting a watchlist, viewing its memberships) only
+exercises steps 7–10, starting from the initial mount's own
+`GET /api/v1/watchlists` and `GET /api/v1/securities` rather than a
+user-triggered write.
+
+## Asynchronous State and Concurrency
+
+- **Reads** (the initial watchlist-list and securities-registry
+  fetches) use the same `AbortController` + per-effect `active` flag
+  convention `DashboardPage` established: a response for an effect
+  that has since cleaned up (e.g. the page unmounted) is discarded,
+  never applied.
+- **A monotonic sequence counter guards every refresh.** Each call to
+  the shared `refreshWatchlists()` helper — triggered after every
+  successful mutation, and from a manual Retry — captures its own
+  sequence number; only the result of the *most recently triggered*
+  refresh is ever applied, regardless of which one's HTTP response
+  actually arrives last.
+- **Mutations are never cancelled by a selection or navigation
+  change.** No `AbortSignal` is passed to any create/rename/delete/
+  add/remove call, so switching the selected watchlist — or
+  navigating away to Dashboard/Compare entirely — never cancels an
+  in-flight write. A write already sent keeps running and completing
+  server-side regardless of what the UI does next; its eventual
+  result is simply discarded if the page has since unmounted.
+- **Pending/error state is scoped per watchlist**, not global: each of
+  `renameSlots`, `deleteSlots`, `addSlots`, `removeSlots` is a
+  `Record` keyed by watchlist id, so an in-flight rename on watchlist
+  A stays correctly pending even if the user switches to watchlist B
+  and back, and never leaks into B's own controls.
+- **At most one membership operation — add or remove — may be in
+  flight per watchlist at a time.** `handleAddSecurity`/
+  `handleRemoveSecurity` each check *both* slots for that watchlist,
+  not just their own, and `membershipBusy` (derived from the same two
+  slots) disables every control that could otherwise start a second
+  one, so the restriction is visible rather than a silent no-op.
+  Membership operations on two *different* watchlists remain fully
+  independent.
+- **Deleting a watchlist is blocked while a rename or membership
+  operation is pending against it.** Once a delete is actually in
+  flight, the entire rename/members/add section is replaced by a
+  "Deleting…" status rather than merely disabled.
+- **A successful write is never retroactively reported as failed by a
+  later refresh failure.** A mutation's own pending/error slot clears
+  to success *before* the triggered refresh is even attempted; a
+  refresh failure only ever sets the separate `refreshState`, with its
+  own Retry affordance that re-fetches without replaying the write.
+- **React StrictMode compatibility.** `main.tsx` wraps the app in
+  `<StrictMode>`, which double-invokes every mount effect once,
+  synchronously, in development (mount → simulated cleanup →
+  simulated remount). `WatchlistsPage`'s `isMountedRef` — checked by
+  every mutation handler before applying a post-await state update —
+  explicitly sets itself back to `true` in the effect's own setup, not
+  only via `useRef`'s initial value, specifically so that simulated
+  cleanup-then-remount cycle never leaves it permanently `false`.
+  Without that line, every mutation handler would incorrectly treat
+  the page as already unmounted after its very first mount in
+  development, and silently skip clearing pending state or applying a
+  refresh — a real bug found and fixed during this implementation; see
+  [ADR 005](decisions/005-watchlists-frontend.md).
 
 ## Testing Strategy
 
@@ -331,7 +539,19 @@ frontend remains planned (see the README's Planned section).
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
-  output against props rather than implementation details.
+  output against props rather than implementation details — 438
+  passing tests in total. The Watchlists feature is covered at every
+  layer: the typed API client and shared `httpClient.ts` (mocked
+  `fetch`, no real network calls), each of the four reusable
+  components in isolation, `WatchlistsPage` itself (mutation
+  lifecycle, concurrency guards, stale-refresh and
+  write-vs-refresh-failure scenarios using deferred promises), and
+  navigation integration (`App.tsx`/`AppShell.tsx`). A dedicated set
+  of `WatchlistsPage` tests renders under `<StrictMode>` specifically
+  to cover the mounted-ref regression described in [Asynchronous State
+  and Concurrency](#asynchronous-state-and-concurrency) above and
+  [ADR 005](decisions/005-watchlists-frontend.md) — a plain render
+  without `<StrictMode>` cannot exercise that code path.
 - **CI:** the backend job provisions a PostgreSQL service container,
   creates a dedicated test database, applies the Alembic migration to
   it, and runs the full backend test suite against it. The frontend
