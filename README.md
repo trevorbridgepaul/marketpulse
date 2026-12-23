@@ -39,8 +39,14 @@ actually ingested, and the React dashboard calls them directly to
 render an interactive historical price chart and a performance
 metrics panel over the selected range. A separate Compare view lets a
 user select 2–5 registered securities and see their cumulative
-percentage returns plotted on one shared-baseline chart; real-time
-streaming is still planned.
+percentage returns plotted on one shared-baseline chart. A persistent,
+PostgreSQL-backed watchlist feature — seven REST endpoints to create,
+list, retrieve, rename, and delete named watchlists and to manage
+which registered securities belong to one, plus a third Watchlists
+view in the React frontend to create, select, rename, and delete a
+watchlist and to add or remove a registered security's membership in
+one — is implemented and tested end to end, backend and frontend
+alike (see Implemented, below). Real-time streaming is still planned.
 
 ### Implemented
 
@@ -52,11 +58,16 @@ streaming is still planned.
   historical-price summary and an interactive historical price chart
   (TradingView Lightweight Charts) — fetched live from the backend
   above through a typed API client and a Vite dev proxy
-- A top-level Dashboard/Compare navigation
+- A top-level Dashboard/Compare/Watchlists navigation
   (`frontend/src/components/AppShell.tsx`): switches between the
-  single-security dashboard and the multi-security comparison page
-  described below; each page owns its own state and remounts fresh on
-  switch
+  single-security dashboard, the multi-security comparison page
+  described below, and the Watchlists page described further down;
+  each page owns its own state and remounts fresh on switch. Navigation
+  state (`activeView`) is owned by `frontend/src/App.tsx`, not
+  `AppShell`, and defaults to Dashboard on every fresh page load —
+  there is no React Router dependency, and no browser-history
+  integration, so a full reload always returns to Dashboard regardless
+  of which view was last active.
 - A multi-security comparison page
   (`frontend/src/pages/ComparisonPage.tsx`): select 2–5 of the
   registered securities
@@ -108,6 +119,59 @@ streaming is still planned.
   actually enforced, and that the repository functions behave
   correctly against a real database, using an isolated transactional
   test fixture that leaves no persisted rows behind
+- A persistent, PostgreSQL-backed watchlist backend
+  (`backend/app/models/watchlist.py`, `watchlist_security.py`,
+  `backend/app/repositories/watchlist_repository.py`,
+  `backend/app/routes/watchlists.py`): seven REST endpoints under
+  `/api/v1/watchlists` — create, list, retrieve by id, rename, and
+  delete a watchlist, plus add and remove a registered security's
+  membership in one. Watchlist names are enforced unique and
+  non-blank, and a security can belong to a given watchlist at most
+  once, both enforced by PostgreSQL constraints rather than only
+  application code. Request validation and error handling are
+  consistent across all seven endpoints — 422 for invalid input, 404
+  for an unknown watchlist or security, 409 for a duplicate name or
+  duplicate membership — and every write commits only after its
+  repository call succeeds, with the session rolled back on any
+  failure. Schema design and the transaction-ownership convention are
+  documented in
+  [ADR 004](docs/decisions/004-watchlist-schema-and-membership.md).
+  Covered by 131 of the project's 498 backend tests (repository,
+  database-constraint, and FastAPI integration tests together).
+- A Watchlists frontend (`frontend/src/pages/WatchlistsPage.tsx`,
+  `frontend/src/components/WatchlistList.tsx`,
+  `WatchlistNameForm.tsx`, `WatchlistSecurityList.tsx`,
+  `AddSecurityToWatchlist.tsx`, `frontend/src/api/watchlistsApi.ts`):
+  a third navigation view, alongside Dashboard and Compare, that calls
+  the seven watchlist endpoints above through a typed API client
+  (`watchlistsApi.ts`) and a shared HTTP/error-handling module
+  (`frontend/src/api/httpClient.ts`, also used by the market-data
+  client) with the same runtime response validation convention as the
+  rest of the frontend. Supports creating, selecting, renaming, and
+  deleting a watchlist, and adding or removing a registered security's
+  membership in one — all backed by the persistent PostgreSQL storage
+  and existing securities registry described above, not any new
+  client-side data store. `WatchlistsPage` owns the watchlist and
+  securities-registry data, the selected watchlist id, and all
+  mutation pending/error state; the selected watchlist's own detail is
+  derived from the already-fetched list response rather than a second
+  per-watchlist request. Every successful create/rename/delete/add/
+  remove triggers an authoritative re-fetch of the watchlist list
+  rather than an optimistic local update, with guards against a stale
+  refresh overwriting newer state, a failed refresh being reported as
+  a failed write, and more than one membership operation running
+  against the same watchlist at once; deleting a watchlist is blocked
+  while a rename or membership operation is still pending against it.
+  Destructive actions (deleting a watchlist, removing a membership)
+  use an accessible inline two-step confirm/cancel control, not
+  `window.confirm()` or a modal. Name validation (non-blank, trimmed)
+  happens client-side before any request, mirroring the database's own
+  constraint. Covered by a dedicated share of the project's 438
+  frontend tests (component, page-level, and navigation-integration
+  tests together), including coverage for React StrictMode's
+  development-mode double-invoked effects. See
+  [ADR 005](docs/decisions/005-watchlists-frontend.md) for the
+  frontend architecture decisions.
 - An Alpaca Market Data API client (`backend/app/providers/`): a
   synchronous `httpx`-based client for historical daily stock bars,
   with complete pagination, cycle/max-page safeguards, and bounded
@@ -148,7 +212,7 @@ streaming is still planned.
   — an interactive line chart and a performance-metrics panel are
   already implemented (see above); richer chart types and indicators
   are not
-- Watchlists, portfolio analytics, and news
+- Portfolio analytics and news
 - Any production deployment, scheduler, or automated/background
   ingestion — ingestion is triggered manually via the CLI only
 
@@ -517,7 +581,7 @@ marketpulse/
 │   │   ├── main.py          # App instance, /health route
 │   │   ├── config.py        # Settings (env-driven database config)
 │   │   ├── database.py      # SQLAlchemy engine/session management
-│   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar)
+│   │   ├── models/           # SQLAlchemy ORM models (Security, DailyPriceBar, Watchlist, WatchlistSecurity)
 │   │   └── repositories/     # Database access functions
 │   ├── alembic/              # Database migrations
 │   ├── scripts/               # market_data_cli.py, backfill_runner.py
@@ -526,10 +590,10 @@ marketpulse/
 ├── frontend/                # React + TypeScript + Vite application
 │   ├── src/
 │   │   ├── App.tsx
-│   │   ├── api/               # Typed API client and response validators
-│   │   ├── components/
+│   │   ├── api/               # Typed API clients, shared httpClient, response validators
+│   │   ├── components/        # AppShell, Watchlist* components, chart/selector components
 │   │   ├── lib/                # Calendar-date, decimal, and comparison-return helpers
-│   │   └── pages/              # DashboardPage, ComparisonPage
+│   │   └── pages/              # DashboardPage, ComparisonPage, WatchlistsPage
 │   └── package.json
 ├── docs/
 │   ├── architecture.md

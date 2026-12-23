@@ -54,7 +54,9 @@ def db_session(test_engine):
         existing_tables = set(inspect(probe_connection).get_table_names())
 
     missing_tables = [
-        table for table in ("securities", "daily_price_bars") if table not in existing_tables
+        table
+        for table in ("securities", "daily_price_bars", "watchlists", "watchlist_securities")
+        if table not in existing_tables
     ]
     if missing_tables:
         raise RuntimeError(

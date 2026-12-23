@@ -24,7 +24,7 @@ describe('AppShell', () => {
     expect(screen.getByRole('main')).toContainElement(screen.getByText('dashboard content'))
   })
 
-  it('renders Dashboard and Compare as real, labeled nav buttons', () => {
+  it('renders Dashboard, Compare, and Watchlists as real, labeled nav buttons', () => {
     render(
       <AppShell activeView="dashboard" onNavigate={vi.fn()}>
         content
@@ -33,9 +33,10 @@ describe('AppShell', () => {
 
     expect(screen.getByRole('button', { name: 'Dashboard' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Compare' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Watchlists' })).toBeInTheDocument()
   })
 
-  it('marks the active view with aria-current="page" and leaves the other unmarked', () => {
+  it('marks the active view with aria-current="page" and leaves the others unmarked', () => {
     render(
       <AppShell activeView="compare" onNavigate={vi.fn()}>
         content
@@ -44,6 +45,19 @@ describe('AppShell', () => {
 
     expect(screen.getByRole('button', { name: 'Compare' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'Watchlists' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('marks Watchlists as the active view when selected', () => {
+    render(
+      <AppShell activeView="watchlists" onNavigate={vi.fn()}>
+        content
+      </AppShell>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Watchlists' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'Compare' })).not.toHaveAttribute('aria-current')
   })
 
   it('calls onNavigate with the clicked view', () => {
@@ -55,7 +69,19 @@ describe('AppShell', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
-
     expect(onNavigate).toHaveBeenCalledWith('compare')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    expect(onNavigate).toHaveBeenCalledWith('watchlists')
+  })
+
+  it('exposes exactly three nav buttons', () => {
+    render(
+      <AppShell activeView="dashboard" onNavigate={vi.fn()}>
+        content
+      </AppShell>,
+    )
+
+    expect(screen.getAllByRole('button')).toHaveLength(3)
   })
 })

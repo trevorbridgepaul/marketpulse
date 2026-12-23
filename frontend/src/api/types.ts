@@ -34,3 +34,26 @@ export interface DailyBarHistoryResponse {
   end: string
   bars: DailyBar[]
 }
+
+/**
+ * Mirrors backend/app/schemas/watchlist.py exactly. `created_at`,
+ * `updated_at`, and `added_at` are serialized `datetime` values -- ISO
+ * 8601 strings, never parsed to a `Date` except at a rendering boundary.
+ */
+
+export interface WatchlistSecurityMembership {
+  security: Security
+  added_at: string
+}
+
+export interface Watchlist {
+  id: number
+  name: string
+  created_at: string
+  updated_at: string
+  securities: WatchlistSecurityMembership[]
+}
+
+export interface WatchlistListResponse {
+  watchlists: Watchlist[]
+}
