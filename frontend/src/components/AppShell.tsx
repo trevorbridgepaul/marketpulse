@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export type AppView = 'dashboard' | 'compare'
+export type AppView = 'dashboard' | 'compare' | 'watchlists'
 
 interface AppShellProps {
   children: ReactNode
@@ -11,6 +11,7 @@ interface AppShellProps {
 const NAV_ITEMS: Array<{ view: AppView; label: string }> = [
   { view: 'dashboard', label: 'Dashboard' },
   { view: 'compare', label: 'Compare' },
+  { view: 'watchlists', label: 'Watchlists' },
 ]
 
 function AppShell({ children, activeView, onNavigate }: AppShellProps) {

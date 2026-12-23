@@ -402,6 +402,30 @@
   }
 }
 
+/* Three single-word nav labels ("Dashboard"/"Compare"/"Watchlists") no
+   longer fit the 480px breakpoint's sizing without risking horizontal
+   overflow at genuinely narrow widths (~320px) -- each button's min
+   content width (its longest unbreakable word, since `flex: 1` alone
+   can't shrink a flex item below that) can exceed the space three of
+   them have left after gaps. This breakpoint only tightens padding/
+   font-size/gap further for that narrow range; the 480px rules above
+   (and therefore the 390px-width rendering) are left exactly as they
+   already were for two items. */
+@media (max-width: 360px) {
+  .app-shell__header {
+    padding: 12px 16px;
+  }
+
+  .app-shell__nav {
+    gap: 6px;
+  }
+
+  .app-shell__nav-button {
+    padding: 8px 6px;
+    font-size: 0.78rem;
+  }
+}
+
 .watchlist-list,
 .watchlist-name-form,
 .watchlist-security-list,

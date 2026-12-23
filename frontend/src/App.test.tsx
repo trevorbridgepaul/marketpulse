@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Security } from './api/types'
 import App from './App'
 
-const { getSecuritiesMock, getDailyBarsMock } = vi.hoisted(() => ({
+const { getSecuritiesMock, getDailyBarsMock, getWatchlistsMock } = vi.hoisted(() => ({
   getSecuritiesMock: vi.fn(),
   getDailyBarsMock: vi.fn(),
+  getWatchlistsMock: vi.fn(),
 }))
 
 vi.mock('./api/marketDataApi', async (importOriginal) => {
@@ -16,6 +17,18 @@ vi.mock('./api/marketDataApi', async (importOriginal) => {
     getDailyBars: getDailyBarsMock,
   }
 })
+
+// WatchlistsPage's own write operations aren't exercised by this suite --
+// only its initial GET needs a mock so mounting it in these navigation
+// tests never reaches the real network.
+vi.mock('./api/watchlistsApi', () => ({
+  getWatchlists: getWatchlistsMock,
+  createWatchlist: vi.fn(),
+  renameWatchlist: vi.fn(),
+  deleteWatchlist: vi.fn(),
+  addWatchlistSecurity: vi.fn(),
+  removeWatchlistSecurity: vi.fn(),
+}))
 
 // jsdom has no real <canvas> 2D context or ResizeObserver -- neither
 // page's chart can initialize for real here regardless. These tests
@@ -61,8 +74,10 @@ function makeBarsResponse(symbol: string) {
 beforeEach(() => {
   getSecuritiesMock.mockReset()
   getDailyBarsMock.mockReset()
+  getWatchlistsMock.mockReset()
   getSecuritiesMock.mockResolvedValue([AAPL, MSFT, NVDA])
   getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+  getWatchlistsMock.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -187,5 +202,138 @@ describe('App navigation', () => {
     // DashboardPage remounted fresh -- back to its own default (first
     // active security), not the MSFT selection from before switching away.
     expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+  })
+})
+
+describe('App navigation - Watchlists', () => {
+  it('switches to WatchlistsPage from Dashboard', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+
+    expect(await screen.findByText('No watchlists yet.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Security')).not.toBeInTheDocument()
+  })
+
+  it('switches to WatchlistsPage from Compare', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+    await screen.findByText('Compare securities')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+
+    expect(await screen.findByText('No watchlists yet.')).toBeInTheDocument()
+    expect(screen.queryByText('Compare securities')).not.toBeInTheDocument()
+  })
+
+  it('switches from Watchlists back to Dashboard', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toBeInTheDocument()
+    expect(screen.queryByText('No watchlists yet.')).not.toBeInTheDocument()
+  })
+
+  it('switches from Watchlists back to Compare', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+
+    expect(await screen.findByText('Compare securities')).toBeInTheDocument()
+    expect(screen.queryByText('No watchlists yet.')).not.toBeInTheDocument()
+  })
+
+  it('marks Watchlists as the active nav item, and only Watchlists, while selected', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+
+    expect(screen.getByRole('button', { name: 'Watchlists' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Dashboard' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'Compare' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('never mounts Watchlists alongside Dashboard or Compare', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+
+    await screen.findByText('No watchlists yet.')
+    expect(screen.queryByLabelText('Security')).not.toBeInTheDocument()
+    expect(screen.queryByText('Compare securities')).not.toBeInTheDocument()
+  })
+
+  it('handles repeated navigation across all three views without losing coherence', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+    await screen.findByText('Compare securities')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('fetches exactly once per Watchlists mount -- no extra fetch is issued by navigating within it', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+    expect(getWatchlistsMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+
+    // One fetch for each of the two mounts -- the same remount-on-switch
+    // convention Dashboard/Compare already use, not an extra request.
+    expect(getWatchlistsMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not disturb Dashboard\'s own fetch after visiting Watchlists and returning', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything()))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('No watchlists yet.')
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything()))
+  })
+
+  it('exposes Watchlists as a real, keyboard-focusable button', async () => {
+    render(<App />)
+    await screen.findByLabelText('Security')
+
+    const watchlistsButton = screen.getByRole('button', { name: 'Watchlists' })
+    expect(watchlistsButton.tagName).toBe('BUTTON')
+    expect(watchlistsButton).toHaveAttribute('type', 'button')
+
+    watchlistsButton.focus()
+    expect(watchlistsButton).toHaveFocus()
+    fireEvent.click(watchlistsButton)
+
+    expect(await screen.findByText('No watchlists yet.')).toBeInTheDocument()
   })
 })
