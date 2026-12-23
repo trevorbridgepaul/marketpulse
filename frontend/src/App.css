@@ -401,3 +401,219 @@
     text-align: center;
   }
 }
+
+.watchlist-list,
+.watchlist-name-form,
+.watchlist-security-list,
+.add-security-to-watchlist {
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.watchlist-list,
+.watchlist-security-list {
+  list-style: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.watchlist-list__item {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.watchlist-list__item:hover {
+  border-color: var(--color-text-muted);
+}
+
+.watchlist-list__item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.watchlist-list__item[aria-current='true'] {
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border-color: var(--color-accent);
+}
+
+.watchlist-list__count {
+  font-size: 0.8rem;
+  opacity: 0.8;
+}
+
+.watchlist-name-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.watchlist-name-form label {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  margin-bottom: 6px;
+}
+
+.watchlist-name-form input[type='text'] {
+  width: 100%;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.95rem;
+}
+
+.watchlist-name-form input[type='text']:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.watchlist-name-form__actions {
+  display: flex;
+  gap: 10px;
+}
+
+.watchlist-name-form__actions button[type='submit'] {
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watchlist-name-form__actions button[type='button'] {
+  background: transparent;
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 18px;
+  cursor: pointer;
+}
+
+.watchlist-name-form__actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.watchlist-name-form__actions button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.watchlist-name-form__error {
+  color: var(--color-danger);
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+.watchlist-security-list__item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.watchlist-security-list__item:last-child {
+  border-bottom: none;
+}
+
+.watchlist-security-list__label {
+  font-size: 0.95rem;
+  color: var(--color-text);
+}
+
+.watchlist-security-list__actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.watchlist-security-list__actions button {
+  background: transparent;
+  color: var(--color-danger);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.watchlist-security-list__actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.watchlist-security-list__actions button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.add-security-to-watchlist {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.add-security-to-watchlist label {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  margin-bottom: 6px;
+}
+
+.add-security-to-watchlist select {
+  width: 100%;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.95rem;
+}
+
+.add-security-to-watchlist select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.add-security-to-watchlist button {
+  align-self: flex-start;
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.add-security-to-watchlist button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.add-security-to-watchlist button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
