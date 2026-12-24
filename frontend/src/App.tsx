@@ -30,7 +30,10 @@ function App() {
       {activeView === 'dashboard' && <DashboardPage initialSymbol={dashboardInitialSymbol} />}
       {activeView === 'compare' && <ComparisonPage initialSymbols={compareInitialSymbols} />}
       {activeView === 'watchlists' && (
-        <WatchlistsPage onOpenInDashboard={(symbol) => dispatch({ type: 'openInDashboard', symbol })} />
+        <WatchlistsPage
+          onOpenInDashboard={(symbol) => dispatch({ type: 'openInDashboard', symbol })}
+          onCompareWatchlist={(symbols) => dispatch({ type: 'compareFromWatchlist', symbols })}
+        />
       )}
     </AppShell>
   )

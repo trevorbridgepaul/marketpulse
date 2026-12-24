@@ -14,6 +14,11 @@ import WatchlistNameForm from '../components/WatchlistNameForm'
 import WatchlistSecurityList from '../components/WatchlistSecurityList'
 import AddSecurityToWatchlist from '../components/AddSecurityToWatchlist'
 import DataStatus from '../components/DataStatus'
+// Reused rather than redeclared -- ComparisonPage.tsx already imports
+// these same two constants from here, so this is the existing,
+// established source of truth for the comparison bounds, not a new
+// dependency pattern invented for this page.
+import { MAX_COMPARISON_SELECTION, MIN_COMPARISON_SELECTION } from '../components/ComparisonSecuritySelector'
 
 type WatchlistsState =
   | { status: 'loading' }
@@ -72,9 +77,16 @@ interface WatchlistsPageProps {
    * `App` owns the actual navigation; this page only threads the
    * callback through, same as every other prop here. */
   onOpenInDashboard?: (symbol: string) => void
+  /** Called with the selected watchlist's member symbols, in watchlist
+   * order, capped at `MAX_COMPARISON_SELECTION` -- never numeric ids or
+   * full `Security` objects, and never more members than Compare can
+   * actually use. `App` owns the actual navigation; this page only
+   * decides *which* symbols to hand off, the same separation of
+   * concerns as `onOpenInDashboard`. Omit to hide the control entirely. */
+  onCompareWatchlist?: (symbols: string[]) => void
 }
 
-function WatchlistsPage({ onOpenInDashboard }: WatchlistsPageProps) {
+function WatchlistsPage({ onOpenInDashboard, onCompareWatchlist }: WatchlistsPageProps) {
   const [watchlistsState, setWatchlistsState] = useState<WatchlistsState>({ status: 'loading' })
   const [securitiesState, setSecuritiesState] = useState<SecuritiesState>({ status: 'loading' })
   // Never auto-selected -- stays null until the user picks one.
@@ -390,6 +402,21 @@ function WatchlistsPage({ onOpenInDashboard }: WatchlistsPageProps) {
   // "Deleting..." status, so the button isn't rendered at all by then.
   const deleteBlockedByOtherOperation = Boolean(renameSlot?.pending || membershipBusy)
 
+  // Watchlist-level (not per-row) comparison handoff. Deliberately never
+  // disabled by `deleteBlockedByOtherOperation`/`membershipBusy` -- like
+  // `onOpenInDashboard`, this issues no API call and mutates nothing, so
+  // there is no single-flight/duplicate-request risk to guard against;
+  // the only real constraint is Compare's own minimum selection size.
+  // Membership order (added_at, id -- already deterministic, see
+  // WatchlistSecurityList) is preserved as-is; truncating at the max
+  // rather than deduping is sufficient because `(watchlist_id,
+  // security_id)` is already enforced unique at the database level, so
+  // a watchlist's own member list can never contain a duplicate symbol.
+  const memberSymbols = selectedWatchlist ? selectedWatchlist.securities.map((m) => m.security.symbol) : []
+  const canCompareSelected = memberSymbols.length >= MIN_COMPARISON_SELECTION
+  const compareSymbols = memberSymbols.slice(0, MAX_COMPARISON_SELECTION)
+  const isCompareTruncated = memberSymbols.length > MAX_COMPARISON_SELECTION
+
   return (
     <div className="dashboard">
       <section className="dashboard__controls">
@@ -477,6 +504,30 @@ function WatchlistsPage({ onOpenInDashboard }: WatchlistsPageProps) {
               )}
               {deleteSlot?.error && <DataStatus state="error" message={deleteSlot.error} />}
             </div>
+
+            {onCompareWatchlist && (
+              <div className="watchlists-page__compare">
+                <button
+                  type="button"
+                  onClick={() => onCompareWatchlist(compareSymbols)}
+                  disabled={!canCompareSelected}
+                  aria-label={`Compare ${selectedWatchlist.name}'s securities`}
+                >
+                  Compare securities
+                </button>
+                {!canCompareSelected && (
+                  <p className="watchlists-page__compare-hint" aria-live="polite">
+                    Add at least {MIN_COMPARISON_SELECTION} securities to this watchlist to compare them.
+                  </p>
+                )}
+                {canCompareSelected && isCompareTruncated && (
+                  <p className="watchlists-page__compare-hint" aria-live="polite">
+                    Compare will use the first {MAX_COMPARISON_SELECTION} of {memberSymbols.length} securities in
+                    this watchlist.
+                  </p>
+                )}
+              </div>
+            )}
 
             <WatchlistSecurityList
               key={`members-${selectedWatchlist.id}`}

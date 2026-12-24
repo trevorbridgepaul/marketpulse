@@ -695,3 +695,40 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Accent (not danger-red) deliberately -- a watchlist-level navigation
+   action, kept visually distinct from the destructive Rename/Delete
+   controls above it, same accent treatment as the existing
+   add-security button. */
+.watchlists-page__compare {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.watchlists-page__compare button {
+  align-self: flex-start;
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watchlists-page__compare button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.watchlists-page__compare button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.watchlists-page__compare-hint {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
