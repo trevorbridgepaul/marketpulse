@@ -1194,3 +1194,30 @@ describe('WatchlistsPage - StrictMode safety (regression)', () => {
     await Promise.resolve()
   })
 })
+
+describe('WatchlistsPage - open in Dashboard callback forwarding', () => {
+  it('forwards onOpenInDashboard to the membership list, called with the right symbol', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const onOpenInDashboard = vi.fn()
+
+    render(<WatchlistsPage onOpenInDashboard={onOpenInDashboard} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open AAPL in Dashboard' }))
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('AAPL')
+  })
+
+  it('does not render the action at all when onOpenInDashboard is omitted', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.queryByRole('button', { name: /Open AAPL/ })).not.toBeInTheDocument()
+  })
+})

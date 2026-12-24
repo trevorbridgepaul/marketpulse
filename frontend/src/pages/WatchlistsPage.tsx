@@ -66,7 +66,15 @@ function isStaleStateError(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 409)
 }
 
-function WatchlistsPage() {
+interface WatchlistsPageProps {
+  /** Forwarded as-is to `WatchlistSecurityList` -- see its own prop
+   * doc for why this is never disabled by any mutation in flight.
+   * `App` owns the actual navigation; this page only threads the
+   * callback through, same as every other prop here. */
+  onOpenInDashboard?: (symbol: string) => void
+}
+
+function WatchlistsPage({ onOpenInDashboard }: WatchlistsPageProps) {
   const [watchlistsState, setWatchlistsState] = useState<WatchlistsState>({ status: 'loading' })
   const [securitiesState, setSecuritiesState] = useState<SecuritiesState>({ status: 'loading' })
   // Never auto-selected -- stays null until the user picks one.
@@ -476,6 +484,7 @@ function WatchlistsPage() {
               onRemove={(securityId) => handleRemoveSecurity(selectedWatchlist.id, securityId)}
               pendingRemovalSecurityId={removeSlot?.pending ? removeSlot.securityId : null}
               membershipBusy={membershipBusy}
+              onOpenInDashboard={onOpenInDashboard}
             />
             {removeSlot?.error && <DataStatus state="error" message={removeSlot.error} />}
 

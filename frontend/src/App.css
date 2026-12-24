@@ -593,6 +593,16 @@
   outline-offset: 2px;
 }
 
+/* Overrides the danger-red color the base rule above gives every
+   button in this row -- opening a security on Dashboard is a plain
+   navigation action, not a destructive one, so it keeps the neutral
+   text color instead. More specific than the base rule (two classes
+   plus the element, vs. one class plus the element), so no
+   `!important` is needed to win. */
+.watchlist-security-list__actions button.watchlist-security-list__open-button {
+  color: var(--color-text);
+}
+
 .add-security-to-watchlist {
   display: flex;
   flex-direction: column;
