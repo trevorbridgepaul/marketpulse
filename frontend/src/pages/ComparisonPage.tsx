@@ -81,13 +81,31 @@ function fetchOutcome(
   )
 }
 
-function ComparisonPage() {
+interface ComparisonPageProps {
+  /** A one-shot initial selection -- e.g. from a Watchlists handoff --
+   * consumed only as `selectedSymbols`'s starting value below, never
+   * re-read on a later render. Omit (or pass an empty array) for the
+   * existing default behavior (`pickDefaultSymbols`, once securities
+   * load). A non-empty array skips that default-pick entirely, exactly
+   * as an already-made user selection would -- this does not validate
+   * that the given symbols are registered, active, or within the
+   * MIN/MAX comparison bounds; that filtering/capping is a future
+   * caller's responsibility (see docs for the watchlist integration),
+   * not this page's. */
+  initialSymbols?: string[]
+}
+
+function ComparisonPage({ initialSymbols }: ComparisonPageProps) {
   const [securitiesState, setSecuritiesState] = useState<SecuritiesState>({ status: 'loading' })
   // `null` means "defaults not applied yet" -- distinct from `[]`, which
   // is a legitimate state once the user has intentionally cleared every
   // selection. Mirrors the `selectedSymbol: string | null` sentinel in
-  // DashboardPage.tsx, generalized to an array.
-  const [selectedSymbols, setSelectedSymbols] = useState<string[] | null>(null)
+  // DashboardPage.tsx, generalized to an array. An empty `initialSymbols`
+  // is treated the same as "no handoff" -- never seeded as a real
+  // selection, so the existing default-pick effect below still runs.
+  const [selectedSymbols, setSelectedSymbols] = useState<string[] | null>(
+    initialSymbols && initialSymbols.length > 0 ? initialSymbols : null,
+  )
 
   const initialRange = useMemo(() => defaultDateRange(), [])
   const [draftStart, setDraftStart] = useState(initialRange.start)

@@ -520,6 +520,90 @@ describe('DashboardPage - performance metrics', () => {
   })
 })
 
+describe('DashboardPage - initial selection', () => {
+  it('falls back to the existing default-pick when no initialSymbol is given', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+
+    render(<DashboardPage />)
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+  })
+
+  it('seeds the selected security from initialSymbol instead of the default-pick', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+
+    render(<DashboardPage initialSymbol="MSFT" />)
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('MSFT')
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()),
+    )
+    expect(getDailyBarsMock).not.toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything())
+  })
+
+  it('does not let the default-pick effect override a seeded initialSymbol once securities resolve asynchronously', async () => {
+    const deferredSecurities = createDeferred<Security[]>()
+    getSecuritiesMock.mockReturnValue(deferredSecurities.promise)
+    getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+
+    render(<DashboardPage initialSymbol="MSFT" />)
+
+    // The selector isn't even rendered yet while securities are still
+    // loading -- nothing to assert about the *visible* selection here.
+    // The registry resolves afterward with AAPL listed first; the
+    // default-pick logic (`if (current !== null) return current`) must
+    // still leave the already-seeded MSFT selected rather than
+    // overriding it with AAPL once the selector does appear.
+    deferredSecurities.resolve([AAPL, MSFT])
+    expect(await screen.findByLabelText('Security')).toHaveValue('MSFT')
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()),
+    )
+    expect(getDailyBarsMock).not.toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything())
+  })
+
+  it('treats an empty initialSymbol the same as no handoff at all', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+
+    render(<DashboardPage initialSymbol="" />)
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+  })
+
+  it('remains fully user-editable after being seeded from initialSymbol', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    getDailyBarsMock.mockImplementation((symbol: string) => Promise.resolve(makeBarsResponse(symbol)))
+
+    render(<DashboardPage initialSymbol="MSFT" />)
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()),
+    )
+
+    fireEvent.change(screen.getByLabelText('Security'), { target: { value: 'AAPL' } })
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything()),
+    )
+    expect(screen.getByLabelText('Security')).toHaveValue('AAPL')
+  })
+
+  it('preserves existing loading/chart behavior when seeded from initialSymbol', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    const deferred = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    getDailyBarsMock.mockReturnValue(deferred.promise)
+
+    render(<DashboardPage initialSymbol="MSFT" />)
+
+    expect(await screen.findByText('Loading historical prices for MSFT…')).toBeInTheDocument()
+
+    deferred.resolve(makeBarsResponse('MSFT', { close: '50.0000' }))
+    expect(await screen.findByText('$50.0000')).toBeInTheDocument()
+  })
+})
+
 describe('DashboardPage - StrictMode safety', () => {
   it('reaches the correct final state under StrictMode double-invoked effects', async () => {
     getSecuritiesMock.mockResolvedValue([AAPL])
