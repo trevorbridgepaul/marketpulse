@@ -622,6 +622,149 @@ describe('DashboardPage - StrictMode safety', () => {
   })
 })
 
+describe('DashboardPage - date range presets', () => {
+  beforeEach(() => {
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    getDailyBarsMock.mockImplementation(() => Promise.resolve(makeBarsResponse('AAPL')))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 5, 15)) // June 15, 2026 local
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders the four preset buttons', async () => {
+    render(<DashboardPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(1))
+
+    expect(screen.getByRole('button', { name: '1M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '3M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '6M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1Y' })).toBeInTheDocument()
+  })
+
+  it('clicking 1M immediately applies the correct range and fetches, with no Apply click', async () => {
+    render(<DashboardPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2026-05-15', '2026-06-15', expect.anything()),
+    )
+  })
+
+  it('clicking 3M/6M/1Y applies the correct calendar-month ranges', async () => {
+    render(<DashboardPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: '3M' }))
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2026-03-15', '2026-06-15', expect.anything()),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '6M' }))
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2025-12-15', '2026-06-15', expect.anything()),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '1Y' }))
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2025-06-15', '2026-06-15', expect.anything()),
+    )
+  })
+
+  it('preserves the currently selected security across a preset click', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    render(<DashboardPage />)
+    await screen.findByLabelText('Security')
+    fireEvent.change(screen.getByLabelText('Security'), { target: { value: 'MSFT' } })
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenLastCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()))
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('MSFT', '2026-05-15', '2026-06-15', expect.anything()),
+    )
+    expect(screen.getByLabelText('Security')).toHaveValue('MSFT')
+  })
+
+  it('shows only the newest preset\'s bars when two presets are clicked in rapid succession', async () => {
+    const deferred1M = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    const deferred3M = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    let callCount = 0
+    getDailyBarsMock.mockImplementation(() => {
+      callCount += 1
+      if (callCount === 1) return Promise.resolve(makeBarsResponse('AAPL', { close: '10.0000' }))
+      return callCount === 2 ? deferred1M.promise : deferred3M.promise
+    })
+
+    render(<DashboardPage />)
+    await screen.findByText('$10.0000')
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+    fireEvent.click(screen.getByRole('button', { name: '3M' }))
+
+    deferred1M.resolve(makeBarsResponse('AAPL', { close: '111.0000' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The 1M request was superseded by the 3M click before it resolved --
+    // its result must never be shown, even though it resolves here.
+    expect(screen.queryByText('$111.0000')).not.toBeInTheDocument()
+
+    deferred3M.resolve(makeBarsResponse('AAPL', { close: '333.0000' }))
+    expect(await screen.findByText('$333.0000')).toBeInTheDocument()
+  })
+
+  it('does not fetch while manually editing dates after a preset click, until Apply', async () => {
+    render(<DashboardPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(2))
+
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-01-01' } })
+    expect(getDailyBarsMock).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2026-01-01', '2026-06-15', expect.anything()),
+    )
+  })
+
+  it('replaces an invalid custom draft with a preset\'s valid range and applies it, clearing the validation error', async () => {
+    render(<DashboardPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-12-01' } })
+    fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-01-01' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Start date must not be after end date.')
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('AAPL', '2026-05-15', '2026-06-15', expect.anything()),
+    )
+  })
+
+  it('applies a preset correctly for a security seeded via a Watchlists handoff', async () => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    render(<DashboardPage initialSymbol="MSFT" />)
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('MSFT', '2026-05-15', '2026-06-15', expect.anything()),
+    )
+    expect(screen.getByLabelText('Security')).toHaveValue('MSFT')
+  })
+})
+
 describe('DashboardPage - accessibility', () => {
   it('exposes labeled, keyboard-operable controls', async () => {
     getSecuritiesMock.mockResolvedValue([AAPL])

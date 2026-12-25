@@ -555,6 +555,114 @@ describe('ComparisonPage - stale-request protection', () => {
   })
 })
 
+describe('ComparisonPage - date range presets', () => {
+  beforeEach(() => {
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT, NVDA])
+    getDailyBarsMock.mockImplementation((symbol: string) =>
+      Promise.resolve(makeBarsResponse(symbol, [{ session_date: '2026-01-05', close: '100.0000' }])),
+    )
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 5, 15)) // June 15, 2026 local
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders the four preset buttons', async () => {
+    render(<ComparisonPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(3))
+
+    expect(screen.getByRole('button', { name: '1M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '3M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '6M' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1Y' })).toBeInTheDocument()
+  })
+
+  it('clicking 1M immediately fetches every selected symbol with the correct range, with no Apply click', async () => {
+    render(<ComparisonPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(3))
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(6))
+    for (const symbol of ['AAPL', 'MSFT', 'NVDA']) {
+      expect(getDailyBarsMock).toHaveBeenCalledWith(symbol, '2026-05-15', '2026-06-15', expect.anything())
+    }
+  })
+
+  it('preserves the existing comparison selection across a preset click', async () => {
+    render(<ComparisonPage />)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(3))
+
+    fireEvent.click(screen.getByRole('button', { name: '3M' }))
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(6))
+
+    expect(checkbox(AAPL)).toBeChecked()
+    expect(checkbox(MSFT)).toBeChecked()
+    expect(checkbox(NVDA)).toBeChecked()
+  })
+
+  it('discards a stale batch when a second preset is clicked before the first resolves', async () => {
+    let callCount = 0
+    const deferred1M = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    const deferred6M = createDeferred<ReturnType<typeof makeBarsResponse>>()
+    getDailyBarsMock.mockImplementation((symbol: string) => {
+      callCount += 1
+      if (callCount <= 3) {
+        return Promise.resolve(makeBarsResponse(symbol, [{ session_date: '2026-01-05', close: '100.0000' }]))
+      }
+      return callCount <= 6 ? deferred1M.promise : deferred6M.promise
+    })
+
+    render(<ComparisonPage />)
+    await screen.findByText('Baseline: Jan 5, 2026')
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+    fireEvent.click(screen.getByRole('button', { name: '6M' }))
+
+    deferred1M.resolve(makeBarsResponse('AAPL', [{ session_date: '2026-01-05', close: '111.0000' }]))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The 1M batch was superseded by the 6M click before it resolved -- it
+    // must never be shown, even though it resolves right here.
+    expect(screen.getByText(/Loading historical prices for/)).toBeInTheDocument()
+
+    deferred6M.resolve(makeBarsResponse('AAPL', [{ session_date: '2026-01-05', close: '100.0000' }]))
+    await waitFor(() => expect(screen.getByText('Baseline: Jan 5, 2026')).toBeInTheDocument())
+  })
+
+  it('does not fetch while manually editing dates after a preset click, until Apply', async () => {
+    render(<ComparisonPage />)
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(3))
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(6))
+
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-01-01' } })
+    expect(getDailyBarsMock).toHaveBeenCalledTimes(6)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledTimes(9))
+  })
+
+  it('applies a preset correctly after a Watchlists handoff seeds the selection, preserving those symbols', async () => {
+    getSecuritiesMock.mockResolvedValue(ALL_FIVE)
+    render(<ComparisonPage initialSymbols={['SPY', 'QQQ']} />)
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('SPY', expect.any(String), expect.any(String), expect.anything()),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '1M' }))
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenLastCalledWith('QQQ', '2026-05-15', '2026-06-15', expect.anything()),
+    )
+    expect(checkbox(SPY)).toBeChecked()
+    expect(checkbox(QQQ)).toBeChecked()
+  })
+})
+
 describe('ComparisonPage - loading/error/empty UI states', () => {
   it('shows a loading indicator while securities are in flight', () => {
     getSecuritiesMock.mockReturnValue(new Promise(() => {}))

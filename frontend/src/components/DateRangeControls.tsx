@@ -82,6 +82,10 @@ function DateRangeControls({
   // immediately is entirely the caller's decision, kept out of this
   // component on purpose -- see the `onPresetSelect` prop doc above.
   function handlePresetClick(preset: HistoricalRangePreset) {
+    // A preset's computed range is always valid by construction, so any
+    // validation message left over from a prior invalid manual Apply would
+    // otherwise keep showing next to a range that just applied successfully.
+    setValidationMessage(null)
     const { start, end } = calculatePresetDateRange(preset, today)
     onDraftStartChange(start)
     onDraftEndChange(end)

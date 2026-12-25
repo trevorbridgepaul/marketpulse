@@ -115,6 +115,14 @@ function ComparisonPage({ initialSymbols }: ComparisonPageProps) {
 
   const [batchRecord, setBatchRecord] = useState<ComparisonBatchRecord | null>(null)
 
+  // Shared by both the Apply button and a preset click -- see the matching
+  // applyRange in DashboardPage.tsx for why a preset applies immediately
+  // through this same setter rather than Apply's own validation again.
+  function applyRange(start: string, end: string) {
+    setAppliedStart(start)
+    setAppliedEnd(end)
+  }
+
   const effectiveSelectedSymbols = selectedSymbols ?? EMPTY_SELECTED_SYMBOLS
 
   // Load the registered securities once on mount, then default the
@@ -315,10 +323,8 @@ function ComparisonPage({ initialSymbols }: ComparisonPageProps) {
           draftEnd={draftEnd}
           onDraftStartChange={setDraftStart}
           onDraftEndChange={setDraftEnd}
-          onApply={(start, end) => {
-            setAppliedStart(start)
-            setAppliedEnd(end)
-          }}
+          onApply={applyRange}
+          onPresetSelect={(_preset, start, end) => applyRange(start, end)}
           disabled={effectiveSelectedSymbols.length < MIN_COMPARISON_SELECTION}
         />
       </section>
