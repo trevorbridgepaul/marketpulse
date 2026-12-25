@@ -61,6 +61,68 @@ export function subtractCalendarDays(value: string, days: number): string {
   return formatCalendarDate(date)
 }
 
+/** The day-of-month count for `year`/`monthIndex` (0-based, like `Date#getMonth`). */
+function daysInMonth(year: number, monthIndex: number): number {
+  // Day 0 of `monthIndex + 1` is the last day of `monthIndex` -- same
+  // "exact year via setFullYear" convention as the rest of this module, so
+  // this is never subject to the two-digit-year remapping bug either.
+  const probe = new Date(0)
+  probe.setFullYear(year, monthIndex + 1, 0)
+  return probe.getDate()
+}
+
+/**
+ * Subtracts whole calendar months from `value`, clamping the day-of-month
+ * to the target month's actual length rather than overflowing into the
+ * following month -- unlike `Date#setMonth`, which would roll e.g. "Mar 31
+ * minus 1 month" forward into March. Matches calendar-month intuition
+ * ("the same day last month", or the last day of that month when today's
+ * day doesn't exist there), not fixed-30-day arithmetic.
+ *
+ * Never reads the current clock -- `value` is the only source of "now"
+ * this function knows about, so it's as pure and deterministic as
+ * `subtractCalendarDays`.
+ */
+export function subtractCalendarMonths(value: string, months: number): string {
+  const { year, month, day } = parseCalendarDate(value)
+
+  const totalMonthIndex = year * 12 + (month - 1) - months
+  const targetYear = Math.floor(totalMonthIndex / 12)
+  const targetMonthIndex = ((totalMonthIndex % 12) + 12) % 12
+  const clampedDay = Math.min(day, daysInMonth(targetYear, targetMonthIndex))
+
+  const date = new Date(0)
+  date.setFullYear(targetYear, targetMonthIndex, clampedDay)
+  return formatCalendarDate(date)
+}
+
+/** A rolling historical-range preset, in calendar (not fixed-day) units. 'ALL' is deliberately not a member here -- it has no well-defined calendar-month length and is out of scope until there's an earliest-available-data boundary to anchor it to. */
+export type HistoricalRangePreset = '1M' | '3M' | '6M' | '1Y'
+
+const PRESET_MONTHS: Record<HistoricalRangePreset, number> = {
+  '1M': 1,
+  '3M': 3,
+  '6M': 6,
+  '1Y': 12,
+}
+
+/**
+ * The inclusive `{ start, end }` window for a rolling preset ending on
+ * `end` -- `end` is returned verbatim (never re-derived from the clock
+ * here; callers needing "through today" pass `todayAsCalendarDate()`
+ * themselves, same division of responsibility as `defaultDateRange`'s own
+ * `subtractCalendarDays` call). `start` is `end` minus the preset's whole
+ * calendar months, via `subtractCalendarMonths` -- e.g. '1M' ending
+ * 2026-03-31 starts 2026-02-28, both ends inclusive, consistent with the
+ * backend's own inclusive start/end daily-bars filtering.
+ */
+export function calculatePresetDateRange(
+  preset: HistoricalRangePreset,
+  end: string,
+): { start: string; end: string } {
+  return { start: subtractCalendarMonths(end, PRESET_MONTHS[preset]), end }
+}
+
 export function defaultDateRange(): { start: string; end: string } {
   const end = todayAsCalendarDate()
   const start = subtractCalendarDays(end, 29) // inclusive 30-day window
