@@ -337,3 +337,190 @@ describe('App navigation - Watchlists', () => {
     expect(await screen.findByText('No watchlists yet.')).toBeInTheDocument()
   })
 })
+
+function makeTechWatchlist(members: Security[]) {
+  return {
+    id: 1,
+    name: 'Tech',
+    created_at: '2026-01-01T00:00:00+00:00',
+    updated_at: '2026-01-01T00:00:00+00:00',
+    securities: members.map((security) => ({ security, added_at: '2026-01-01T00:00:00+00:00' })),
+  }
+}
+
+// This closes the end-to-end gap explicitly deferred in Phase 1: no
+// Watchlist control existed yet to drive a real click through to a
+// mounted page with the right initial prop. It does now.
+describe('App navigation - Open in Dashboard from Watchlists', () => {
+  it('opens NVDA in Dashboard from Watchlists, preselected, fetching its own bars rather than the default', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open NVDA in Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('NVDA')
+    expect(screen.getByRole('button', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page')
+    // AAPL was legitimately fetched once already, for the app's own
+    // initial default Dashboard mount before the user ever navigated to
+    // Watchlists -- the meaningful assertion is that NVDA, not AAPL, is
+    // what this *handoff-triggered* mount selected and fetched.
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('NVDA', expect.any(String), expect.any(String), expect.anything()),
+    )
+  })
+
+  it('does not reuse a previous Dashboard handoff after returning to Watchlists and navigating ordinarily', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open NVDA in Dashboard' }))
+    expect(await screen.findByLabelText('Security')).toHaveValue('NVDA')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('Tech')
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    // Ordinary nav-button click this time -- back to the default pick,
+    // never a stale reuse of the earlier NVDA handoff.
+    expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+  })
+
+  it('handles repeated handoffs to different symbols without leaving stale handoff state', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA, MSFT])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open NVDA in Dashboard' }))
+    expect(await screen.findByLabelText('Security')).toHaveValue('NVDA')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    // WatchlistsPage remounted fresh -- its own selection (not part of
+    // the handoff) must be made again before its members are shown.
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open MSFT in Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('MSFT')
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything()),
+    )
+  })
+
+  it('opens an inactive registered security in Dashboard from a watchlist handoff', async () => {
+    const ZZZZ: Security = { id: 4, symbol: 'ZZZZ', name: 'Defunct Co.', exchange: 'NASDAQ', is_active: false }
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT, NVDA, ZZZZ])
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([ZZZZ])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open ZZZZ in Dashboard' }))
+
+    expect(await screen.findByLabelText('Security')).toHaveValue('ZZZZ')
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('ZZZZ', expect.any(String), expect.any(String), expect.anything()),
+    )
+  })
+
+  it('switching to Compare after a Dashboard handoff still shows the ordinary Compare default, not NVDA', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open NVDA in Dashboard' }))
+    expect(await screen.findByLabelText('Security')).toHaveValue('NVDA')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+
+    expect(await screen.findByText('Compare securities')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('AAPL', expect.any(String), expect.any(String), expect.anything()),
+    )
+  })
+})
+
+describe('App navigation - Compare from Watchlists', () => {
+  it('opens Compare from Watchlists with the watchlist members preselected, not the ordinary default', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA, MSFT])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(await screen.findByText('Compare securities')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compare' })).toHaveAttribute('aria-current', 'page')
+
+    // The watchlist's own two members are preselected -- not the
+    // ordinary three-symbol default (AAPL/MSFT/NVDA).
+    expect(await screen.findByLabelText('NVDA — NVIDIA Corp.')).toBeChecked()
+    expect(screen.getByLabelText('MSFT — Microsoft Corp.')).toBeChecked()
+    expect(screen.getByLabelText('AAPL — Apple Inc.')).not.toBeChecked()
+
+    await waitFor(() => {
+      expect(getDailyBarsMock).toHaveBeenCalledWith('NVDA', expect.any(String), expect.any(String), expect.anything())
+      expect(getDailyBarsMock).toHaveBeenCalledWith('MSFT', expect.any(String), expect.any(String), expect.anything())
+    })
+  })
+
+  it('does not reuse a previous Compare handoff after returning to Watchlists and navigating ordinarily', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA, MSFT])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+    await screen.findByText('Compare securities')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    await screen.findByText('Tech')
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+
+    // Ordinary nav-button click this time -- back to the normal default
+    // pick, never a stale reuse of the earlier NVDA+MSFT handoff.
+    expect(await screen.findByLabelText('AAPL — Apple Inc.')).toBeChecked()
+  })
+
+  it('does not leak a stale selection across rapid Dashboard/Watchlists/Compare switching', async () => {
+    getWatchlistsMock.mockResolvedValue([makeTechWatchlist([NVDA, MSFT])])
+
+    render(<App />)
+    await screen.findByLabelText('Security')
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+
+    // The Phase 2 Open-in-Dashboard handoff, still working alongside
+    // this phase's Compare handoff.
+    fireEvent.click(screen.getByRole('button', { name: 'Open NVDA in Dashboard' }))
+    expect(await screen.findByLabelText('Security')).toHaveValue('NVDA')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlists' }))
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(await screen.findByLabelText('NVDA — NVIDIA Corp.')).toBeChecked()
+    expect(screen.getByLabelText('MSFT — Microsoft Corp.')).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    // Ordinary Dashboard click -- its own default pick, not a leaked
+    // Compare selection or the earlier NVDA Dashboard handoff.
+    expect(await screen.findByLabelText('Security')).toHaveValue('AAPL')
+  })
+})

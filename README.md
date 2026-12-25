@@ -46,7 +46,14 @@ which registered securities belong to one, plus a third Watchlists
 view in the React frontend to create, select, rename, and delete a
 watchlist and to add or remove a registered security's membership in
 one — is implemented and tested end to end, backend and frontend
-alike (see Implemented, below). Real-time streaming is still planned.
+alike (see Implemented, below). A security selected from a watchlist
+can also be opened directly in Dashboard with its own chart already
+loaded, and a selected watchlist's members (the first five, if more
+are present) can be opened directly in Compare, both through a
+one-shot navigation handoff that `App.tsx` owns and that resets as
+soon as the user navigates normally again — see Implemented, below,
+and [Application Navigation](docs/architecture.md#application-navigation)
+for the mechanism. Real-time streaming is still planned.
 
 ### Implemented
 
@@ -166,12 +173,52 @@ alike (see Implemented, below). Real-time streaming is still planned.
   use an accessible inline two-step confirm/cancel control, not
   `window.confirm()` or a modal. Name validation (non-blank, trimmed)
   happens client-side before any request, mirroring the database's own
-  constraint. Covered by a dedicated share of the project's 438
+  constraint. Covered by a dedicated share of the project's 486
   frontend tests (component, page-level, and navigation-integration
   tests together), including coverage for React StrictMode's
   development-mode double-invoked effects. See
   [ADR 005](docs/decisions/005-watchlists-frontend.md) for the
   frontend architecture decisions.
+- Cross-view navigation from Watchlists
+  (`frontend/src/lib/navigation.ts`, `frontend/src/App.tsx`): each
+  watchlist membership row has an "Open in Dashboard" action that
+  switches to the Dashboard view with that security already selected
+  and its chart already loaded, instead of Dashboard's own ordinary
+  default. The selected watchlist also has one "Compare securities"
+  action (not one per row) that switches to the Compare view with that
+  watchlist's members preselected — disabled, with a visible hint,
+  until the watchlist has at least the 2 securities Compare itself
+  requires; once it has more than the 5 Compare can use, the button
+  stays enabled and uses the first 5 members in watchlist order, with
+  a second visible hint explaining the truncation (e.g. "Compare will
+  use the first 5 of 8 securities in this watchlist"). Inactive
+  members are included in the handoff like any other member — Compare's
+  own existing exclusion of a security with no data in the applied
+  range, unchanged by this feature, is what actually removes one from
+  the rendered chart. Both actions hand off through a single,
+  `App.tsx`-owned, one-shot `NavigationState` (`activeView` plus a
+  discriminated `NavigationHandoff` union) managed by a pure
+  `navigationReducer`, not two separate ad hoc fields, so a Dashboard
+  payload can never be misread as a Compare payload — enforced by
+  TypeScript's discriminated-union narrowing, not a runtime check.
+  Ordinary `AppShell` navigation (clicking Dashboard/Compare/Watchlists
+  directly) always clears any pending handoff and restores each page's
+  own existing default selection; a handoff is consumed exactly once,
+  via `initialSymbol`/`initialSymbols` props read only by each page's
+  own `useState` lazy initializer at mount, and is never re-read on a
+  later render. Like the rest of this app's navigation, this state is
+  in-memory only — not URL-based, not bookmarkable, and not persisted
+  across a reload (see [ADR 005](docs/decisions/005-watchlists-frontend.md)).
+  Watchlist membership row actions (Open in Dashboard, Remove, Confirm
+  remove, Cancel) wrap onto additional lines below ~480px rather than
+  overflowing the card, verified in Chrome at 390px and 320px. Covered
+  by dedicated reducer tests (`frontend/src/lib/navigation.test.ts`),
+  initial-selection tests on `DashboardPage`/`ComparisonPage`, and
+  App-level handoff integration tests (`frontend/src/App.test.tsx`),
+  part of the 486 frontend tests noted above — see
+  [Testing Strategy](docs/architecture.md#testing-strategy) for the
+  full breakdown, including which parts of this feature were verified
+  manually in Chrome rather than by an automated test.
 - An Alpaca Market Data API client (`backend/app/providers/`): a
   synchronous `httpx`-based client for historical daily stock bars,
   with complete pagination, cycle/max-page safeguards, and bounded

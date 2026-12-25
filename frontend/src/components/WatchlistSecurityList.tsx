@@ -23,6 +23,22 @@ interface WatchlistSecurityListProps {
    * already-open confirmation step stays available regardless, since
    * that never calls the API. */
   membershipBusy?: boolean
+  /** Called with the membership's own `security.symbol` when the user
+   * asks to open it on the Dashboard view. Parent owns the actual
+   * navigation -- this component never touches `activeView` itself.
+   * Omit to hide the control entirely (e.g. when nothing above this
+   * component is wired to a navigable App yet).
+   *
+   * Deliberately never disabled by `isPending`/`membershipBusy`: unlike
+   * Remove/Confirm-remove, opening a security on Dashboard calls no API
+   * and mutates nothing, so there is no single-flight or duplicate-
+   * request risk to guard against. Plain top-nav navigation to
+   * Dashboard is never blocked by a pending watchlist mutation either
+   * (mutations are never cancelled by navigating away -- see
+   * WatchlistsPage), so this row-level navigation shortcut stays
+   * consistent with that rather than introducing a stricter rule just
+   * because it happens to live next to the Remove button. */
+  onOpenInDashboard?: (symbol: string) => void
 }
 
 function WatchlistSecurityList({
@@ -30,6 +46,7 @@ function WatchlistSecurityList({
   onRemove,
   pendingRemovalSecurityId = null,
   membershipBusy = false,
+  onOpenInDashboard,
 }: WatchlistSecurityListProps) {
   // Only one row's confirmation step is ever open at a time; the step
   // collapses back to the base "Remove" state the instant Confirm is
@@ -69,6 +86,16 @@ function WatchlistSecurityList({
               {security.is_active ? '' : ' (inactive)'}
             </span>
             <span className="watchlist-security-list__actions">
+              {onOpenInDashboard && (
+                <button
+                  type="button"
+                  className="watchlist-security-list__open-button"
+                  onClick={() => onOpenInDashboard(security.symbol)}
+                  aria-label={`Open ${security.symbol} in Dashboard`}
+                >
+                  Open in Dashboard
+                </button>
+              )}
               {isPending ? (
                 <button type="button" disabled>
                   Removing…

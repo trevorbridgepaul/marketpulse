@@ -1194,3 +1194,196 @@ describe('WatchlistsPage - StrictMode safety (regression)', () => {
     await Promise.resolve()
   })
 })
+
+describe('WatchlistsPage - open in Dashboard callback forwarding', () => {
+  it('forwards onOpenInDashboard to the membership list, called with the right symbol', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const onOpenInDashboard = vi.fn()
+
+    render(<WatchlistsPage onOpenInDashboard={onOpenInDashboard} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open AAPL in Dashboard' }))
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('AAPL')
+  })
+
+  it('does not render the action at all when onOpenInDashboard is omitted', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.queryByRole('button', { name: /Open AAPL/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('WatchlistsPage - compare from watchlist', () => {
+  const NVDA: Security = { id: 4, symbol: 'NVDA', name: 'NVIDIA Corp.', exchange: 'NASDAQ', is_active: true }
+  const SPY: Security = { id: 5, symbol: 'SPY', name: 'SPDR S&P 500 ETF', exchange: 'NYSEARCA', is_active: true }
+  const QQQ: Security = { id: 6, symbol: 'QQQ', name: 'Invesco QQQ Trust', exchange: 'NASDAQ', is_active: true }
+  const TSLA: Security = { id: 7, symbol: 'TSLA', name: 'Tesla, Inc.', exchange: 'NASDAQ', is_active: true }
+  const DELISTED: Security = { id: 8, symbol: 'ZZZZ', name: 'Defunct Co.', exchange: 'NASDAQ', is_active: false }
+  const ALL = [AAPL, MSFT, GOOG, NVDA, SPY, QQQ, TSLA, DELISTED]
+
+  it('renders the Compare action for the selected watchlist when the callback is provided', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage onCompareWatchlist={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).toBeInTheDocument()
+  })
+
+  it('does not render the Compare action when the callback is omitted', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.queryByRole('button', { name: /Compare/ })).not.toBeInTheDocument()
+  })
+
+  it('disables Compare for a 0-member watchlist, with an explanatory hint', async () => {
+    const tech = makeWatchlist({ securities: [] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage onCompareWatchlist={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).toBeDisabled()
+    expect(screen.getByText('Add at least 2 securities to this watchlist to compare them.')).toBeInTheDocument()
+  })
+
+  it('disables Compare for a 1-member watchlist, with an explanatory hint', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage onCompareWatchlist={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).toBeDisabled()
+    expect(screen.getByText('Add at least 2 securities to this watchlist to compare them.')).toBeInTheDocument()
+  })
+
+  it('passes exactly 2 symbols, in watchlist order, for a 2-member watchlist', async () => {
+    const tech = makeWatchlist({ securities: [membership(MSFT), membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(onCompareWatchlist).toHaveBeenCalledWith(['MSFT', 'AAPL'])
+  })
+
+  it('passes exactly 5 symbols for a 5-member watchlist', async () => {
+    const members = [AAPL, MSFT, GOOG, NVDA, SPY]
+    const tech = makeWatchlist({ securities: members.map((security) => membership(security)) })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).not.toBeDisabled()
+    expect(screen.queryByText(/Compare will use the first/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+    expect(onCompareWatchlist).toHaveBeenCalledWith(['AAPL', 'MSFT', 'GOOG', 'NVDA', 'SPY'])
+  })
+
+  it('passes only the first 5 symbols, in order, for a 6+ member watchlist, with a visible truncation note', async () => {
+    const members = [AAPL, MSFT, GOOG, NVDA, SPY, QQQ, TSLA]
+    const tech = makeWatchlist({ securities: members.map((security) => membership(security)) })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(
+      screen.getByText('Compare will use the first 5 of 7 securities in this watchlist.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+    expect(onCompareWatchlist).toHaveBeenCalledWith(['AAPL', 'MSFT', 'GOOG', 'NVDA', 'SPY'])
+  })
+
+  it('includes an inactive member in the comparison payload', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL), membership(DELISTED)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(onCompareWatchlist).toHaveBeenCalledWith(['AAPL', 'ZZZZ'])
+  })
+
+  it('updates the comparison payload when a different watchlist is selected', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL), membership(MSFT)] })
+    const etfs = makeWatchlist({ id: 2, name: 'ETFs', securities: [membership(SPY), membership(QQQ)] })
+    getWatchlistsMock.mockResolvedValue([tech, etfs])
+    getSecuritiesMock.mockResolvedValue(ALL)
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+    expect(onCompareWatchlist).toHaveBeenLastCalledWith(['AAPL', 'MSFT'])
+
+    fireEvent.click(screen.getByText('ETFs'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare ETFs's securities" }))
+    expect(onCompareWatchlist).toHaveBeenLastCalledWith(['SPY', 'QQQ'])
+  })
+
+  it('issues no API write when comparing', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage onCompareWatchlist={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(createWatchlistMock).not.toHaveBeenCalled()
+    expect(renameWatchlistMock).not.toHaveBeenCalled()
+    expect(deleteWatchlistMock).not.toHaveBeenCalled()
+    expect(addWatchlistSecurityMock).not.toHaveBeenCalled()
+    expect(removeWatchlistSecurityMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves existing watchlist mutations and the Dashboard action available and unaffected', async () => {
+    const tech = makeWatchlist({ securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue(ALL)
+
+    render(<WatchlistsPage onOpenInDashboard={vi.fn()} onCompareWatchlist={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(screen.getByLabelText('Rename watchlist')).toHaveValue('Tech')
+    expect(screen.getByRole('button', { name: 'Delete Tech' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open AAPL in Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Add security')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "Compare Tech's securities" })).toBeInTheDocument()
+  })
+})

@@ -40,9 +40,24 @@ interface BarsRequestRecord {
 const SECURITIES_ERROR_MESSAGE = 'Unable to load registered securities.'
 const BARS_ERROR_MESSAGE = 'Unable to load historical prices. Please try again.'
 
-function DashboardPage() {
+interface DashboardPageProps {
+  /** A one-shot initial selection -- e.g. from a Watchlists handoff --
+   * consumed only as `selectedSymbol`'s starting value below, never
+   * re-read on a later render. Omit (or pass an empty string) for the
+   * existing default behavior: nothing selected until the securities
+   * load, then the first active security. Does not validate that this
+   * symbol is actually registered or active -- the existing bars-fetch
+   * and `selectedSecurity` lookup below already handle an unmatched or
+   * inactive symbol the same way they handle any other selection. */
+  initialSymbol?: string
+}
+
+function DashboardPage({ initialSymbol }: DashboardPageProps) {
   const [securitiesState, setSecuritiesState] = useState<SecuritiesState>({ status: 'loading' })
-  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null)
+  // A blank string is treated the same as "no handoff" -- never set as
+  // a real selection, so the existing default-pick effect below still
+  // runs normally rather than getting stuck on an empty symbol.
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(initialSymbol || null)
 
   const initialRange = useMemo(() => defaultDateRange(), [])
   const [draftStart, setDraftStart] = useState(initialRange.start)

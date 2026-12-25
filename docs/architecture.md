@@ -308,22 +308,140 @@ for it:
 
 ## Application Navigation
 
-`App.tsx` owns the single piece of navigation state, `activeView:
-AppView` (`'dashboard' | 'compare' | 'watchlists'`), and passes it to
-`AppShell`, which renders the three navigation buttons and marks the
-active one with `aria-current="page"`. `AppShell` holds no navigation
-state itself — it only renders what `App.tsx` tells it to and calls
-back `onNavigate` on a click. Exactly one page (`DashboardPage`,
-`ComparisonPage`, or `WatchlistsPage`) is mounted at a time,
-conditionally rendered from `activeView`; there is no React Router
-dependency, no URL-based routing, and no browser-history integration
-anywhere in the frontend. Switching views always unmounts the
-outgoing page and mounts the new one fresh — a page's own local state
-(selections, drafts, in-progress mutations' visual state) is never
-preserved across a switch, the same convention `DashboardPage`/
-`ComparisonPage` already established before Watchlists existed. A
-full browser reload resets `activeView` to its initial value,
-`'dashboard'`, regardless of which view was active before the reload.
+`App.tsx` owns all navigation state via `useReducer(navigationReducer,
+INITIAL_NAVIGATION_STATE)` (`frontend/src/lib/navigation.ts`) — not
+just `activeView: AppView` (`'dashboard' | 'compare' | 'watchlists'`),
+but `NavigationState = { activeView, handoff }`, where `handoff` is a
+discriminated `NavigationHandoff` union (`{ view: 'dashboard'; symbol:
+string } | { view: 'compare'; symbols: string[] } | null`) carrying a
+one-shot initial selection for whichever page is about to mount.
+`navigationReducer` is a pure function with three actions — `navigate`
+(ordinary `AppShell` clicks), `openInDashboard`, and
+`compareFromWatchlist` — each fully determining the next `{
+activeView, handoff }` pair in one synchronous step: `navigate` always
+sets `handoff: null` outright, and the other two always set
+`activeView` and `handoff` together, atomically. There is no path
+through the reducer that carries a prior handoff forward into an
+unrelated later action, and no effect-based asynchronous clearing
+anywhere — the one-shot guarantee comes entirely from the reducer's
+own construction, verified directly by
+`frontend/src/lib/navigation.test.ts` without rendering anything.
+
+`App.tsx` narrows `handoff` explicitly (`handoff !== null &&
+handoff.view === 'dashboard'`, never an `as` cast) to derive
+`dashboardInitialSymbol`/`compareInitialSymbols`, passed as optional
+`initialSymbol`/`initialSymbols` props to `DashboardPage`/
+`ComparisonPage`. Each page reads its prop exactly once, via its own
+`useState` lazy initializer at mount (`useState<string | null>
+(initialSymbol || null)`, generalized to an array for Compare) — never
+re-read on a later render, and never restored after a reload, since
+`handoff` (like `activeView` itself) is in-memory `App.tsx` state with
+no persistence. From the moment a page mounts, it owns every
+subsequent selection itself, exactly as it already did before this
+feature existed; a handoff only ever seeds the *initial* value a
+page's own state starts from. `AppShell` holds no navigation state of
+its own — it only renders what `App.tsx` tells it to and calls back
+`onNavigate` on a click, unchanged by this feature. Exactly one page
+is mounted at a time, conditionally rendered from `activeView`; there
+is still no React Router dependency, no URL-based routing, and no
+browser-history integration anywhere in the frontend. Switching views
+still always unmounts the outgoing page and mounts the new one fresh —
+a page's own local state (selections, drafts, in-progress mutations'
+visual state) is never preserved across a switch. A full browser
+reload still resets to `INITIAL_NAVIGATION_STATE` (`activeView:
+'dashboard'`, `handoff: null`), regardless of which view, or which
+handoff, was active before the reload.
+
+Both existing API-fetching conventions are reused unchanged for a
+handoff-seeded mount: `DashboardPage`'s `AbortController` + active-flag
+stale-response guard fetches the handed-off symbol's bars exactly as it
+would any user-selected symbol, and `ComparisonPage`'s concurrent
+per-symbol `Promise.allSettled` batch runs against the handed-off
+symbol list exactly as it would any user-made selection. Neither
+page's fetching logic, nor any backend route, changed to support this
+feature — a handoff is purely an *initial selection*, not a new data
+path.
+
+### Watchlists → Dashboard
+
+Each row in `WatchlistSecurityList` has an "Open in Dashboard" button
+(hidden entirely when `onOpenInDashboard` is omitted) that calls
+`onOpenInDashboard(security.symbol)`, threaded up through
+`WatchlistsPage` to `App.tsx`'s `dispatch({ type: 'openInDashboard',
+symbol })`. This switches `activeView` to `'dashboard'` and sets
+`handoff` to that symbol in the same reducer step; `DashboardPage`
+remounts fresh with that symbol already selected and its chart already
+loading, instead of Dashboard's own ordinary default. The action is
+never disabled by a pending watchlist mutation (`membershipBusy`, an
+in-flight delete) — unlike Remove/Confirm-remove, it calls no API and
+mutates nothing, so there is no single-flight or duplicate-request risk
+to guard against, consistent with plain top-nav navigation to Dashboard
+also never being blocked by a pending mutation.
+
+### Watchlists → Compare
+
+`WatchlistsPage` derives `memberSymbols` from the selected watchlist's
+already-fetched membership list (watchlist order, via `(added_at,
+id)` — the same deterministic order `WatchlistSecurityList` renders),
+then `compareSymbols = memberSymbols.slice(0, MAX_COMPARISON_SELECTION)`.
+A single, watchlist-level "Compare securities" button (not one per
+row) calls `onCompareWatchlist(compareSymbols)` →
+`dispatch({ type: 'compareFromWatchlist', symbols })`, switching to
+Compare with those members preselected. The button is disabled, with a
+visible hint, whenever the watchlist has fewer than
+`MIN_COMPARISON_SELECTION` (2) members; once it has more than
+`MAX_COMPARISON_SELECTION` (5), the button stays enabled but a second
+hint explains the truncation (e.g. "Compare will use the first 5 of 8
+securities in this watchlist"). Both bounds are imported from
+`ComparisonSecuritySelector.tsx`, the same constants Compare's own
+manual selector already enforces, not a second, separately maintained
+pair of numbers. Inactive members are included in the handoff like any
+other member — Compare's own existing per-symbol exclusion of a
+security with no data in the applied range (unchanged by this feature)
+is what actually removes a security from the rendered chart, not this
+selection step. Truncating at the first 5 in watchlist order, rather
+than deduplicating, is sufficient because `(watchlist_id, security_id)`
+is already enforced unique at the database level (ADR 004) — a
+watchlist's own member list can never contain a duplicate symbol to
+begin with.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant WP as WatchlistsPage
+    participant A as App.tsx (navigationReducer)
+    participant DP as DashboardPage
+    participant CP as ComparisonPage
+
+    U->>WP: Click "Open in Dashboard" on a row
+    WP->>A: onOpenInDashboard(symbol)
+    A->>A: dispatch({ type: 'openInDashboard', symbol })
+    A->>DP: mount with initialSymbol
+    DP->>DP: useState lazy init (one-shot)
+
+    U->>WP: Click "Compare securities"
+    WP->>A: onCompareWatchlist(symbols)
+    A->>A: dispatch({ type: 'compareFromWatchlist', symbols })
+    A->>CP: mount with initialSymbols
+    CP->>CP: useState lazy init (one-shot)
+```
+
+### Mobile Membership-Action Layout
+
+Adding the "Open in Dashboard" button to each `WatchlistSecurityList`
+row (above) increased the row's action group from two buttons
+(Remove/Confirm-remove plus Cancel during confirmation) to three,
+which no longer fit on one non-wrapping flex line below ~480px — real
+Chrome testing at 390px and 320px showed the label being squeezed to
+near-zero width and, during removal confirmation, the actions
+themselves overflowing the card. `frontend/src/App.css` addresses this
+at the existing `max-width: 480px` breakpoint by stacking the label
+above the actions (`flex-direction: column`) and letting the actions
+wrap onto additional lines (`flex-wrap: wrap`) rather than refusing to
+shrink; both the label and the actions group take the card's full
+width at this breakpoint. This is CSS-only — no change to
+`WatchlistSecurityList.tsx` — and desktop layout is unaffected, since
+the new rules live entirely inside the media query.
 
 ## WatchlistsPage
 
@@ -539,7 +657,7 @@ user-triggered write.
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
-  output against props rather than implementation details — 438
+  output against props rather than implementation details — 486
   passing tests in total. The Watchlists feature is covered at every
   layer: the typed API client and shared `httpClient.ts` (mocked
   `fetch`, no real network calls), each of the four reusable
@@ -552,6 +670,43 @@ user-triggered write.
   and Concurrency](#asynchronous-state-and-concurrency) above and
   [ADR 005](decisions/005-watchlists-frontend.md) — a plain render
   without `<StrictMode>` cannot exercise that code path.
+
+  Cross-view navigation (see [Application
+  Navigation](#application-navigation) above) is tested at every
+  layer: `navigationReducer`'s one-shot/atomic-transition guarantees
+  in `frontend/src/lib/navigation.test.ts` — including a
+  `@ts-expect-error` compile-time check that a Dashboard payload can
+  never be read as a Compare payload; `DashboardPage`/`ComparisonPage`'s
+  `initialSymbol`/`initialSymbols` seeding, in their own test files;
+  and App-level integration tests in `frontend/src/App.test.tsx`
+  covering both handoff paths end to end — clicking "Open in
+  Dashboard"/"Compare securities" in a rendered `WatchlistsPage` and
+  asserting the correct page mounts with the correct preselection,
+  that ordinary navigation afterward restores each page's own default,
+  and that rapid navigation across all three views never leaks a stale
+  handoff. `WatchlistsPage.test.tsx` separately covers the Compare
+  action's own boundary behavior: disabled with a hint under 2
+  members, exactly 2 and exactly 5 members passed through unmodified,
+  a 6+ member watchlist truncated to the first 5 in watchlist order
+  with a visible truncation hint, and an inactive member still
+  included in the comparison payload.
+
+  The mobile membership-action wrapping fix (see [Mobile
+  Membership-Action Layout](#mobile-membership-action-layout) above)
+  is CSS-only, with no corresponding automated layout test — this
+  project has no layout-testing infrastructure, and a CSS-class-name
+  assertion would not meaningfully protect against a visual
+  regression, so real-browser verification was used instead. Manual
+  Chrome verification (not automated) confirmed, at desktop, 390px,
+  and 320px: NVDA/MSFT opening in Dashboard with their correct
+  historical charts, ordinary navigation restoring default selections,
+  sub-2-member watchlists correctly blocked from comparison, 2-member
+  and 5-member comparisons selecting the correct securities, no
+  horizontal page overflow, removal-confirmation actions fully visible
+  after the CSS fix, and visible keyboard focus indicators throughout.
+  The 6+-member and inactive-security cases have automated coverage
+  (above) but were not exercised in that manual pass, against the
+  current five-security development registry.
 - **CI:** the backend job provisions a PostgreSQL service container,
   creates a dedicated test database, applies the Alembic migration to
   it, and runs the full backend test suite against it. The frontend

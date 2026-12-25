@@ -204,3 +204,112 @@ describe('WatchlistSecurityList', () => {
     })
   })
 })
+
+describe('WatchlistSecurityList - open in Dashboard', () => {
+  it('does not render the action at all when onOpenInDashboard is omitted', () => {
+    render(<WatchlistSecurityList securities={[membership(AAPL)]} onRemove={vi.fn()} />)
+
+    expect(screen.queryByRole('button', { name: /Open AAPL/ })).not.toBeInTheDocument()
+  })
+
+  it('renders one action per membership, with the symbol in the accessible name', () => {
+    render(
+      <WatchlistSecurityList
+        securities={[membership(AAPL), membership(MSFT)]}
+        onRemove={vi.fn()}
+        onOpenInDashboard={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Open AAPL in Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open MSFT in Dashboard' })).toBeInTheDocument()
+  })
+
+  it('calls onOpenInDashboard with the membership\'s actual symbol', () => {
+    const onOpenInDashboard = vi.fn()
+    render(
+      <WatchlistSecurityList
+        securities={[membership(AAPL), membership(MSFT)]}
+        onRemove={vi.fn()}
+        onOpenInDashboard={onOpenInDashboard}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open MSFT in Dashboard' }))
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('MSFT')
+    expect(onOpenInDashboard).toHaveBeenCalledTimes(1)
+  })
+
+  it('is a native, keyboard-operable button', () => {
+    const onOpenInDashboard = vi.fn()
+    render(
+      <WatchlistSecurityList securities={[membership(AAPL)]} onRemove={vi.fn()} onOpenInDashboard={onOpenInDashboard} />,
+    )
+
+    const button = screen.getByRole('button', { name: 'Open AAPL in Dashboard' })
+    expect(button.tagName).toBe('BUTTON')
+    expect(button).toHaveAttribute('type', 'button')
+
+    button.focus()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('AAPL')
+  })
+
+  it('can open an inactive security, labeled the same way as an active one', () => {
+    const onOpenInDashboard = vi.fn()
+    render(
+      <WatchlistSecurityList
+        securities={[membership(DELISTED)]}
+        onRemove={vi.fn()}
+        onOpenInDashboard={onOpenInDashboard}
+      />,
+    )
+
+    expect(screen.getByText('ZZZZ — Defunct Co. (inactive)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open ZZZZ in Dashboard' }))
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('ZZZZ')
+  })
+
+  it('does not affect the existing Remove confirmation/cancel flow', () => {
+    const onRemove = vi.fn()
+    render(
+      <WatchlistSecurityList securities={[membership(AAPL)]} onRemove={onRemove} onOpenInDashboard={vi.fn()} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' }))
+    expect(screen.getByRole('button', { name: 'Confirm removing AAPL from this watchlist' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open AAPL in Dashboard' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel removing AAPL' }))
+    expect(onRemove).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).toBeInTheDocument()
+  })
+
+  it('stays enabled while membershipBusy is true for a different row, unlike the Remove action', () => {
+    const onOpenInDashboard = vi.fn()
+    render(
+      <WatchlistSecurityList
+        securities={[membership(AAPL), membership(MSFT)]}
+        onRemove={vi.fn()}
+        onOpenInDashboard={onOpenInDashboard}
+        pendingRemovalSecurityId={1}
+        membershipBusy
+      />,
+    )
+
+    // MSFT's Remove is blocked by the in-flight AAPL removal, but
+    // opening either security on Dashboard is a read-only navigation
+    // action with no API call behind it, so it is never blocked by a
+    // pending mutation.
+    expect(screen.getByRole('button', { name: 'Remove MSFT from this watchlist' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Open MSFT in Dashboard' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Open AAPL in Dashboard' })).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open AAPL in Dashboard' }))
+    expect(onOpenInDashboard).toHaveBeenCalledWith('AAPL')
+  })
+})

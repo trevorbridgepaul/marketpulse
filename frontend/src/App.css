@@ -593,6 +593,38 @@
   outline-offset: 2px;
 }
 
+/* Below ~480px the row's two or three action buttons (plus the label)
+   no longer fit on one non-wrapping line -- the label was being
+   squeezed to near-zero width while the actions group (flex-shrink: 0)
+   still overflowed the card. Stacking the label above the actions and
+   letting the actions wrap keeps every button fully visible and
+   clickable without shrinking text or introducing horizontal scroll. */
+@media (max-width: 480px) {
+  .watchlist-security-list__item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .watchlist-security-list__label {
+    width: 100%;
+  }
+
+  .watchlist-security-list__actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+}
+
+/* Overrides the danger-red color the base rule above gives every
+   button in this row -- opening a security on Dashboard is a plain
+   navigation action, not a destructive one, so it keeps the neutral
+   text color instead. More specific than the base rule (two classes
+   plus the element, vs. one class plus the element), so no
+   `!important` is needed to win. */
+.watchlist-security-list__actions button.watchlist-security-list__open-button {
+  color: var(--color-text);
+}
+
 .add-security-to-watchlist {
   display: flex;
   flex-direction: column;
@@ -684,4 +716,41 @@
 .watchlists-page__delete button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Accent (not danger-red) deliberately -- a watchlist-level navigation
+   action, kept visually distinct from the destructive Rename/Delete
+   controls above it, same accent treatment as the existing
+   add-security button. */
+.watchlists-page__compare {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.watchlists-page__compare button {
+  align-self: flex-start;
+  background: var(--color-accent);
+  color: var(--color-bg);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watchlists-page__compare button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.watchlists-page__compare button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.watchlists-page__compare-hint {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
 }

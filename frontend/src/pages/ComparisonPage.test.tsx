@@ -591,3 +591,88 @@ describe('ComparisonPage - loading/error/empty UI states', () => {
     expect(await screen.findByText('Loading historical prices for AAPL, MSFT, NVDA…')).toBeInTheDocument()
   })
 })
+
+describe('ComparisonPage - initial selection', () => {
+  beforeEach(() => {
+    getDailyBarsMock.mockImplementation((symbol: string) =>
+      Promise.resolve(
+        makeBarsResponse(symbol, [
+          { session_date: '2026-01-05', close: '100.0000' },
+          { session_date: '2026-01-06', close: '110.0000' },
+        ]),
+      ),
+    )
+  })
+
+  it('falls back to the existing default-pick when no initialSymbols is given', async () => {
+    getSecuritiesMock.mockResolvedValue(ALL_FIVE)
+
+    render(<ComparisonPage />)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+
+    expect(checkbox(AAPL)).toBeChecked()
+    expect(checkbox(MSFT)).toBeChecked()
+    expect(checkbox(NVDA)).toBeChecked()
+  })
+
+  it('seeds the selection from initialSymbols instead of the default-pick', async () => {
+    getSecuritiesMock.mockResolvedValue(ALL_FIVE)
+
+    render(<ComparisonPage initialSymbols={['SPY', 'QQQ']} />)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+
+    expect(checkbox(SPY)).toBeChecked()
+    expect(checkbox(QQQ)).toBeChecked()
+    expect(checkbox(AAPL)).not.toBeChecked()
+    expect(checkbox(MSFT)).not.toBeChecked()
+    expect(checkbox(NVDA)).not.toBeChecked()
+
+    await waitFor(() => {
+      expect(getDailyBarsMock).toHaveBeenCalledWith('SPY', expect.any(String), expect.any(String), expect.anything())
+      expect(getDailyBarsMock).toHaveBeenCalledWith('QQQ', expect.any(String), expect.any(String), expect.anything())
+    })
+    expect(await screen.findByText('Baseline: Jan 5, 2026')).toBeInTheDocument()
+  })
+
+  it('treats an empty initialSymbols array the same as no handoff at all', async () => {
+    getSecuritiesMock.mockResolvedValue(ALL_FIVE)
+
+    render(<ComparisonPage initialSymbols={[]} />)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+
+    expect(checkbox(AAPL)).toBeChecked()
+    expect(checkbox(MSFT)).toBeChecked()
+    expect(checkbox(NVDA)).toBeChecked()
+  })
+
+  it('does not let the default-pick effect override a seeded initialSymbols once securities resolve asynchronously', async () => {
+    const deferredSecurities = createDeferred<Security[]>()
+    getSecuritiesMock.mockReturnValue(deferredSecurities.promise)
+
+    render(<ComparisonPage initialSymbols={['SPY', 'QQQ']} />)
+
+    deferredSecurities.resolve(ALL_FIVE)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+
+    // The default-pick logic (AAPL/MSFT/NVDA) must not have overridden
+    // the seeded SPY/QQQ selection once the registry actually resolved.
+    expect(checkbox(SPY)).toBeChecked()
+    expect(checkbox(QQQ)).toBeChecked()
+    expect(checkbox(AAPL)).not.toBeChecked()
+  })
+
+  it('remains fully user-editable after being seeded from initialSymbols', async () => {
+    getSecuritiesMock.mockResolvedValue(ALL_FIVE)
+
+    render(<ComparisonPage initialSymbols={['SPY', 'QQQ']} />)
+    await screen.findByLabelText('AAPL — Apple Inc.')
+    await waitFor(() => expect(getDailyBarsMock).toHaveBeenCalledWith('SPY', expect.any(String), expect.any(String), expect.anything()))
+
+    fireEvent.click(checkbox(NVDA))
+
+    await waitFor(() =>
+      expect(getDailyBarsMock).toHaveBeenCalledWith('NVDA', expect.any(String), expect.any(String), expect.anything()),
+    )
+    expect(checkbox(NVDA)).toBeChecked()
+  })
+})
