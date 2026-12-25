@@ -593,6 +593,28 @@
   outline-offset: 2px;
 }
 
+/* Below ~480px the row's two or three action buttons (plus the label)
+   no longer fit on one non-wrapping line -- the label was being
+   squeezed to near-zero width while the actions group (flex-shrink: 0)
+   still overflowed the card. Stacking the label above the actions and
+   letting the actions wrap keeps every button fully visible and
+   clickable without shrinking text or introducing horizontal scroll. */
+@media (max-width: 480px) {
+  .watchlist-security-list__item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .watchlist-security-list__label {
+    width: 100%;
+  }
+
+  .watchlist-security-list__actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+}
+
 /* Overrides the danger-red color the base rule above gives every
    button in this row -- opening a security on Dashboard is a plain
    navigation action, not a destructive one, so it keeps the neutral
