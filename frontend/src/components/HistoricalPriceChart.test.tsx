@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { DailyBar } from '../api/types'
 import HistoricalPriceChart from './HistoricalPriceChart'
@@ -21,6 +21,8 @@ const { createChartMock, chartInstances, LineSeriesToken } = vi.hoisted(() => {
     addSeries: ReturnType<typeof vi.fn>
     subscribeCrosshairMove: ReturnType<typeof vi.fn>
     unsubscribeCrosshairMove: ReturnType<typeof vi.fn>
+    setCrosshairPosition: ReturnType<typeof vi.fn>
+    clearCrosshairPosition: ReturnType<typeof vi.fn>
     timeScale: ReturnType<typeof vi.fn>
     remove: ReturnType<typeof vi.fn>
     fitContent: ReturnType<typeof vi.fn>
@@ -38,6 +40,8 @@ const { createChartMock, chartInstances, LineSeriesToken } = vi.hoisted(() => {
         instance.crosshairHandler = handler
       }),
       unsubscribeCrosshairMove: vi.fn(),
+      setCrosshairPosition: vi.fn(),
+      clearCrosshairPosition: vi.fn(),
       timeScale: vi.fn(() => ({ fitContent })),
       remove: vi.fn(),
       fitContent,
@@ -73,6 +77,10 @@ function makeBar(overrides: Partial<DailyBar> = {}): DailyBar {
 
 function currentInstance() {
   return chartInstances[chartInstances.length - 1]
+}
+
+function chartContainer() {
+  return screen.getByRole('group')
 }
 
 beforeEach(() => {
@@ -277,5 +285,359 @@ describe('HistoricalPriceChart - cleanup', () => {
     const removed = chartInstances.reduce((total, instance) => total + instance.remove.mock.calls.length, 0)
     expect(created - removed).toBe(1)
     expect(screen.getByText('Dec 4, 2026 · Close: $345.7300')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - keyboard focus and accessible instructions', () => {
+  it('is focusable and exposes an accessible name including the symbol and keyboard instructions', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={[makeBar()]} />)
+
+    const container = chartContainer()
+    expect(container).toHaveAttribute('tabIndex', '0')
+    expect(container.getAttribute('aria-label')).toContain('AAPL')
+    expect(container.getAttribute('aria-label')).toMatch(/arrow keys/i)
+    expect(container.getAttribute('aria-label')).toMatch(/home/i)
+    expect(container.getAttribute('aria-label')).toMatch(/escape/i)
+  })
+
+  it('shows the existing latest-bar readout before any keyboard interaction', () => {
+    const bars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+    ]
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    expect(screen.getByText('Jan 6, 2026 · Close: $101.0000')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - keyboard navigation', () => {
+  const bars = [
+    makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+    makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+    makeBar({ session_date: '2026-01-07', close: '102.0000' }),
+  ]
+
+  it('ArrowLeft from no selection lands on the second-to-last observation', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowLeft' })
+
+    expect(screen.getByText('Jan 6, 2026 · Close: $101.0000')).toBeInTheDocument()
+  })
+
+  it('ArrowRight from no selection lands on the last observation', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' })
+
+    expect(screen.getByText('Jan 7, 2026 · Close: $102.0000')).toBeInTheDocument()
+  })
+
+  it('steps backward and forward through observations across repeated presses', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowLeft' }) // -> Jan 6
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowLeft' }) // -> Jan 5
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' }) // -> Jan 6
+    expect(screen.getByText('Jan 6, 2026 · Close: $101.0000')).toBeInTheDocument()
+  })
+
+  it('Home jumps to the first observation, End jumps to the last', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireEvent.keyDown(chartContainer(), { key: 'End' })
+    expect(screen.getByText('Jan 7, 2026 · Close: $102.0000')).toBeInTheDocument()
+  })
+
+  it('clamps at the first and last observation without wrapping', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowLeft' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireEvent.keyDown(chartContainer(), { key: 'End' })
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' })
+    expect(screen.getByText('Jan 7, 2026 · Close: $102.0000')).toBeInTheDocument()
+  })
+
+  it('prevents default only for the handled navigation keys, not for Tab', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    const arrowResult = fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' })
+    const tabResult = fireEvent.keyDown(chartContainer(), { key: 'Tab' })
+
+    // fireEvent returns `false` when preventDefault() was called, `true`
+    // otherwise -- matching native dispatchEvent semantics.
+    expect(arrowResult).toBe(false)
+    expect(tabResult).toBe(true)
+  })
+
+  it('a single-point dataset clamps on every key with no crash', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={[makeBar({ session_date: '2026-01-05', close: '100.0000' })]} />)
+
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+      fireEvent.keyDown(chartContainer(), { key })
+      expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+    }
+  })
+
+  it('handles an empty bars array defensively -- no crash, "No data" shown, every key a no-op', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={[]} />)
+
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape']) {
+      expect(() => fireEvent.keyDown(chartContainer(), { key })).not.toThrow()
+    }
+    expect(screen.getByText('No data')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - clearing keyboard selection', () => {
+  const bars = [
+    makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+    makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+  ]
+
+  it('Escape clears the keyboard selection, reverting to the latest-bar readout', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireEvent.keyDown(chartContainer(), { key: 'Escape' })
+    expect(screen.getByText('Jan 6, 2026 · Close: $101.0000')).toBeInTheDocument()
+  })
+
+  it('blurring the chart clears the keyboard selection', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireEvent.blur(chartContainer())
+    expect(screen.getByText('Jan 6, 2026 · Close: $101.0000')).toBeInTheDocument()
+  })
+
+  it('navigating again after Escape behaves like a fresh initial navigation', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    fireEvent.keyDown(chartContainer(), { key: 'Escape' })
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowLeft' })
+
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - crosshair synchronization', () => {
+  const bars = [
+    makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+    makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+  ]
+
+  it('positions the crosshair on the series at the keyboard-selected bar', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+
+    const instance = currentInstance()
+    expect(instance.setCrosshairPosition).toHaveBeenCalledWith(100, '2026-01-05', instance.series)
+  })
+
+  it('clears the crosshair when the keyboard selection is cleared via Escape', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    fireEvent.keyDown(chartContainer(), { key: 'Escape' })
+
+    expect(currentInstance().clearCrosshairPosition).toHaveBeenCalled()
+  })
+
+  it('clears the crosshair when the chart is blurred', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    fireEvent.blur(chartContainer())
+
+    expect(currentInstance().clearCrosshairPosition).toHaveBeenCalled()
+  })
+
+  it('clears a stale crosshair when the bars dataset is replaced', () => {
+    const { rerender } = render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    const instance = currentInstance()
+    instance.clearCrosshairPosition.mockClear()
+
+    rerender(<HistoricalPriceChart symbol="MSFT" bars={[makeBar({ session_date: '2026-02-01', close: '400.0000' })]} />)
+
+    expect(instance.clearCrosshairPosition).toHaveBeenCalled()
+  })
+
+  it('does not call setCrosshairPosition/clearCrosshairPosition while a genuine mouse hover is active', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    const instance = currentInstance()
+    fireCrosshairMove(instance.crosshairHandler, { time: '2026-01-05', seriesData: new Map() })
+    instance.setCrosshairPosition.mockClear()
+    instance.clearCrosshairPosition.mockClear()
+
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' })
+
+    expect(instance.setCrosshairPosition).not.toHaveBeenCalled()
+    expect(instance.clearCrosshairPosition).not.toHaveBeenCalled()
+  })
+})
+
+describe('HistoricalPriceChart - mouse hover and keyboard selection precedence', () => {
+  const bars = [
+    makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+    makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+    makeBar({ session_date: '2026-01-07', close: '102.0000' }),
+  ]
+
+  it('a genuine mouse hover overrides an existing keyboard selection', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    fireCrosshairMove(currentInstance().crosshairHandler, { time: '2026-01-07', seriesData: new Map() })
+    expect(screen.getByText('Jan 7, 2026 · Close: $102.0000')).toBeInTheDocument()
+  })
+
+  it('the keyboard selection becomes visible again once the mouse leaves the chart', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    fireCrosshairMove(currentInstance().crosshairHandler, { time: '2026-01-07', seriesData: new Map() })
+    expect(screen.getByText('Jan 7, 2026 · Close: $102.0000')).toBeInTheDocument()
+
+    fireCrosshairMove(currentInstance().crosshairHandler, { time: undefined, seriesData: new Map() })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+  })
+
+  it('restores the visual crosshair to the keyboard selection once a genuine mouse hover ends', () => {
+    render(<HistoricalPriceChart symbol="AAPL" bars={bars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' }) // selects 2026-01-05
+    const instance = currentInstance()
+    instance.setCrosshairPosition.mockClear()
+
+    fireCrosshairMove(instance.crosshairHandler, { time: '2026-01-07', seriesData: new Map() })
+    // A genuine hover is active -- our own effect must stay out of the way
+    // entirely, never fighting the library's own pointer-driven crosshair.
+    expect(instance.setCrosshairPosition).not.toHaveBeenCalled()
+
+    fireCrosshairMove(instance.crosshairHandler, { time: undefined, seriesData: new Map() })
+    // Once the genuine hover ends, the crosshair -- not just the text
+    // readout -- must be repositioned back onto the keyboard selection.
+    expect(instance.setCrosshairPosition).toHaveBeenCalledWith(100, '2026-01-05', instance.series)
+  })
+
+  it('a stale hover from a previous dataset never overrides a valid keyboard selection in the current dataset', () => {
+    const firstBars = [makeBar({ session_date: '2026-01-05', close: '100.0000' })]
+    const secondBars = [
+      makeBar({ session_date: '2026-02-01', close: '200.0000' }),
+      makeBar({ session_date: '2026-02-02', close: '201.0000' }),
+    ]
+    const { rerender } = render(<HistoricalPriceChart symbol="AAPL" bars={firstBars} />)
+
+    fireCrosshairMove(currentInstance().crosshairHandler, { time: '2026-01-05', seriesData: new Map() })
+
+    rerender(<HistoricalPriceChart symbol="AAPL" bars={secondBars} />)
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+
+    expect(screen.getByText('Feb 1, 2026 · Close: $200.0000')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - keyboard selection invalidation on dataset replacement', () => {
+  it('invalidates a keyboard selection when the bars array is replaced by a new fetch (e.g. a preset or security change)', () => {
+    const firstBars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+    ]
+    const secondBars = [makeBar({ session_date: '2026-03-01', close: '300.0000' })]
+    const { rerender } = render(<HistoricalPriceChart symbol="AAPL" bars={firstBars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    rerender(<HistoricalPriceChart symbol="AAPL" bars={secondBars} />)
+
+    expect(screen.getByText('Mar 1, 2026 · Close: $300.0000')).toBeInTheDocument()
+  })
+
+  it('does not preserve a stale keyboard selection when the exact same date exists in a replaced dataset', () => {
+    const firstBars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+    ]
+    const secondBars = [
+      makeBar({ session_date: '2026-01-05', close: '400.0000' }), // same date, new security's price
+      makeBar({ session_date: '2026-01-06', close: '401.0000' }),
+    ]
+    const { rerender } = render(<HistoricalPriceChart symbol="AAPL" bars={firstBars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' }) // selects 2026-01-05 under AAPL's bars
+    rerender(<HistoricalPriceChart symbol="MSFT" bars={secondBars} />)
+
+    // The stale selection must not resurrect just because the same date
+    // string exists in the new dataset -- the readout must fall back to
+    // the new dataset's own latest bar, not a reused "2026-01-05" lookup.
+    expect(screen.getByText('Jan 6, 2026 · Close: $401.0000')).toBeInTheDocument()
+  })
+
+  it('a fresh navigation after dataset replacement uses the initial-selection rule, not the stale raw date', () => {
+    const firstBars = [
+      makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+      makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+      makeBar({ session_date: '2026-01-07', close: '102.0000' }),
+    ]
+    const secondBars = [
+      makeBar({ session_date: '2026-03-01', close: '300.0000' }),
+      makeBar({ session_date: '2026-03-02', close: '301.0000' }),
+      makeBar({ session_date: '2026-03-03', close: '302.0000' }),
+    ]
+    const { rerender } = render(<HistoricalPriceChart symbol="AAPL" bars={firstBars} />)
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' }) // selects 2026-01-05
+    rerender(<HistoricalPriceChart symbol="AAPL" bars={secondBars} />)
+    fireEvent.keyDown(chartContainer(), { key: 'ArrowRight' })
+
+    // If the stale raw date were used as "current" despite the dataset
+    // swap, this would incorrectly land on the second observation instead
+    // of the correct initial-navigation result (the last observation).
+    expect(screen.getByText('Mar 3, 2026 · Close: $302.0000')).toBeInTheDocument()
+  })
+})
+
+describe('HistoricalPriceChart - keyboard behavior under StrictMode', () => {
+  it('keyboard navigation works correctly and the chart count invariant still holds under StrictMode', () => {
+    render(
+      <StrictMode>
+        <HistoricalPriceChart
+          symbol="AAPL"
+          bars={[
+            makeBar({ session_date: '2026-01-05', close: '100.0000' }),
+            makeBar({ session_date: '2026-01-06', close: '101.0000' }),
+          ]}
+        />
+      </StrictMode>,
+    )
+
+    fireEvent.keyDown(chartContainer(), { key: 'Home' })
+    expect(screen.getByText('Jan 5, 2026 · Close: $100.0000')).toBeInTheDocument()
+
+    const created = createChartMock.mock.calls.length
+    const removed = chartInstances.reduce((total, instance) => total + instance.remove.mock.calls.length, 0)
+    expect(created - removed).toBe(1)
   })
 })

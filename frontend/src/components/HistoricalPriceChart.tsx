@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   createChart,
   LineSeries,
@@ -9,6 +9,7 @@ import {
 import type { DailyBar } from '../api/types'
 import { formatDecimalPrice } from '../lib/formatPrice'
 import { formatReadoutDate } from '../lib/calendarDate'
+import { useKeyboardDateSelection } from '../lib/useKeyboardDateSelection'
 
 interface HistoricalPriceChartProps {
   symbol: string
@@ -45,6 +46,19 @@ function HistoricalPriceChart({ symbol, bars }: HistoricalPriceChartProps) {
   const barsRef = useRef(bars)
 
   const [inspectedPoint, setInspectedPoint] = useState<InspectedPoint | null>(null)
+
+  // The dates this chart actually has an observation for, in the order
+  // the backend already returns them -- the one and only axis keyboard
+  // navigation is allowed to move along (see chartObservationNavigation.ts).
+  // `bars` itself -- not a copy -- is also passed as the hook's owner
+  // identity, so a keyboard selection is invalidated by the exact same
+  // reference change that already invalidates `inspectedPoint` below.
+  const axis = bars.map((bar) => bar.session_date)
+  const {
+    selectedDate: keyboardSelectedDate,
+    navigate,
+    clear: clearKeyboardSelection,
+  } = useKeyboardDateSelection(axis, bars)
 
   // Create the chart and series once per mount. In dev, StrictMode
   // double-invokes this (mount -> cleanup -> mount); cleanup always
@@ -123,16 +137,92 @@ function HistoricalPriceChart({ symbol, bars }: HistoricalPriceChartProps) {
   // captured against this *exact* `bars` reference. The instant `bars`
   // changes -- a new security, a new date range, or even a background
   // revalidation of the same one -- any previously stored hover stops
-  // matching and this falls straight back to `latestBar`.
+  // matching and this falls straight back to `undefined` here, letting
+  // precedence fall through to `keyboardBar` below.
   const inspectedBar =
     inspectedPoint && inspectedPoint.forBars === bars
       ? bars.find((bar) => bar.session_date === inspectedPoint.sessionDate)
       : undefined
-  const displayedBar = inspectedBar ?? latestBar
+
+  // Second in precedence, behind a genuine active mouse hover. No
+  // reference check needed here -- `keyboardSelectedDate` is already
+  // `null` whenever it was selected against a now-superseded `bars`
+  // reference (useKeyboardDateSelection's own `forOwner` guarantee), so a
+  // stale keyboard selection can never reach this line.
+  const keyboardBar = keyboardSelectedDate
+    ? bars.find((bar) => bar.session_date === keyboardSelectedDate)
+    : undefined
+
+  // displayedBar's precedence: a genuine active mouse hover, then a valid
+  // keyboard selection, then the existing latest-bar fallback. The moment
+  // the pointer leaves the chart (inspectedPoint -> null, whether from a
+  // real mouse-leave or a stale-dataset invalidation), this falls through
+  // to `keyboardBar` on its own -- no extra logic needed to "restore" the
+  // keyboard selection, since it was never actually overridden, only
+  // outranked while the hover was active.
+  const displayedBar = inspectedBar ?? keyboardBar ?? latestBar
+
+  // One-way, best-effort visual sync of the chart's own crosshair to the
+  // keyboard selection -- never a source of truth. Skipped entirely while
+  // a genuine mouse hover is active: the library already drives its own
+  // crosshair from the real pointer in that case, and calling
+  // setCrosshairPosition here would fight it. Runs again whenever
+  // `keyboardBar` becomes `undefined` (Escape, blur, or a dataset change
+  // all funnel through the same `keyboardSelectedDate -> null` path),
+  // which is what clears a stale crosshair in every one of those cases
+  // without any case-specific cleanup code.
+  //
+  // Calls the installed v5.4.0 API directly, with no suppression guard and
+  // no try/catch: both setCrosshairPosition and clearCrosshairPosition
+  // pass `skipEvent: true` internally (confirmed by reading this exact
+  // installed version's source, not assumed), so neither one can ever
+  // trigger subscribeCrosshairMove -- there is no feedback loop to guard
+  // against, and nothing here can corrupt `inspectedPoint`.
+  useEffect(() => {
+    const chart = chartRef.current
+    const series = seriesRef.current
+    if (!chart || !series || inspectedPoint) {
+      return
+    }
+
+    if (keyboardBar) {
+      chart.setCrosshairPosition(Number(keyboardBar.close), keyboardBar.session_date, series)
+    } else {
+      chart.clearCrosshairPosition()
+    }
+  }, [keyboardBar, inspectedPoint])
+
+  // Only ArrowLeft/ArrowRight/Home/End/Escape are ever handled -- every
+  // other key (including Tab/Shift+Tab) falls through untouched, so focus
+  // can always leave normally and no other key's default behavior is
+  // affected. Attached directly to this chart's own container element via
+  // a plain React prop, never a global/document listener, so a keydown on
+  // any other control (the date inputs, Apply, a preset button) never
+  // reaches this handler in the first place.
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const { key } = event
+    if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End') {
+      event.preventDefault()
+      navigate(key)
+      return
+    }
+    if (key === 'Escape') {
+      event.preventDefault()
+      clearKeyboardSelection()
+    }
+  }
 
   return (
     <figure className="price-chart" aria-label={`Historical closing price chart for ${symbol}`}>
-      <div ref={containerRef} className="price-chart__canvas" />
+      <div
+        ref={containerRef}
+        className="price-chart__canvas"
+        tabIndex={0}
+        role="group"
+        aria-label={`${symbol} price chart. Use arrow keys to move between observations, Home or End for the first or last, Escape to clear selection.`}
+        onKeyDown={handleKeyDown}
+        onBlur={clearKeyboardSelection}
+      />
       <figcaption className="price-chart__readout" aria-live="polite">
         {displayedBar
           ? `${formatReadoutDate(displayedBar.session_date)} · Close: ${formatDecimalPrice(displayedBar.close)}`

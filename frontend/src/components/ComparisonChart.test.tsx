@@ -29,6 +29,8 @@ const { createChartMock, chartInstances, LineSeriesToken } = vi.hoisted(() => {
     removeSeries: ReturnType<typeof vi.fn>
     subscribeCrosshairMove: ReturnType<typeof vi.fn>
     unsubscribeCrosshairMove: ReturnType<typeof vi.fn>
+    setCrosshairPosition: ReturnType<typeof vi.fn>
+    clearCrosshairPosition: ReturnType<typeof vi.fn>
     timeScale: ReturnType<typeof vi.fn>
     remove: ReturnType<typeof vi.fn>
     fitContent: ReturnType<typeof vi.fn>
@@ -57,6 +59,8 @@ const { createChartMock, chartInstances, LineSeriesToken } = vi.hoisted(() => {
         instance.crosshairHandler = handler
       }),
       unsubscribeCrosshairMove: vi.fn(),
+      setCrosshairPosition: vi.fn(),
+      clearCrosshairPosition: vi.fn(),
       timeScale: vi.fn(() => ({ fitContent })),
       remove: vi.fn(),
       fitContent,
