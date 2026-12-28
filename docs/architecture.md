@@ -34,7 +34,10 @@ four quick calendar-based date-range presets (1M/3M/6M/1Y) through a
 shared `DateRangeControls` component and
 `frontend/src/lib/calendarDate.ts` — see [Historical Date Range
 Presets](#historical-date-range-presets) below — applied immediately
-on click with no change to the backend contract above. A third page, `WatchlistsPage`, reachable via the same
+on click with no change to the backend contract above. Both charts are
+also keyboard-navigable for inspecting individual observations — see
+[Keyboard Chart Inspection](#keyboard-chart-inspection) below — again
+with no change to the backend contract. A third page, `WatchlistsPage`, reachable via the same
 navigation (now Dashboard/Compare/Watchlists), calls the seven
 `/api/v1/watchlists` routes through a separate typed client
 (`watchlistsApi.ts`) that shares its HTTP/error-handling plumbing
@@ -423,8 +426,179 @@ is a manual inspection of the rendered markup, not a screen-reader
 test. Dedicated screen-reader testing of this `role="group"`/
 `aria-pressed` markup has not been performed in this phase; that
 remains to be verified directly rather than assumed from native
-semantics alone. Keyboard-accessible chart crosshair navigation is a
-separate, unimplemented future enhancement, unrelated to this feature.
+semantics alone. Keyboard-accessible chart crosshair navigation —
+unimplemented and future-tense when this section was first written —
+is now implemented; see [Keyboard Chart Inspection](#keyboard-chart-inspection)
+below. It is unrelated to this preset feature itself.
+
+## Keyboard Chart Inspection
+
+### Shared navigation
+
+`frontend/src/lib/chartObservationNavigation.ts` exports a
+`ChartNavigationKey` type (`'ArrowLeft' | 'ArrowRight' | 'Home' |
+'End'`) and a pure function, `nextSelectedDate(axis, current, key)`,
+that steps through an already-prepared, chronological, deduplicated
+list of a chart's actual observation dates. It never synthesizes a
+date absent from `axis` and never calls any calendar-arithmetic
+function — this is observation-based navigation, not calendar-day
+stepping: a 3-calendar-day gap between two real observations (e.g. a
+Friday session followed by the next Monday's) is exactly one
+navigation step, never two, and no non-trading day is ever invented
+just to fill one. `Home`/`End` jump to the first/last date; `ArrowLeft`/
+`ArrowRight` clamp at the boundaries rather than wrapping. `current ===
+null`, or a `current` date absent from `axis` (e.g. left over from a
+now-replaced dataset), is treated identically — modeling a chart's own
+default "resting at the latest observation" state without this
+function needing to know that: `ArrowRight`/`Home`/`End` land on an
+explicit selection matching that implicit resting position, and
+`ArrowLeft` steps one observation further back from it.
+
+`frontend/src/lib/useKeyboardDateSelection.ts` wraps that pure
+function in a small hook, `useKeyboardDateSelection(axis, owner)`,
+returning `{ selectedDate, navigate, clear }`. It owns exactly one
+piece of state, tagged with the exact reference it was selected
+against — `{ sessionDate, forOwner }` — mirroring the
+`InspectedPoint`/`forBars`/`forSeries` convention each chart's own
+mouse-hover state already used before this feature existed.
+`selectedDate` is derived at read time (`selection.forOwner === owner
+? selection.sessionDate : null`), never reset by an effect: the
+instant `owner`'s reference changes — a new security, a new applied
+date range, a new Compare selection — a selection made against the
+previous owner simply stops matching, with nothing to clear by hand.
+This hook has no knowledge of DOM focus, keyboard events, chart
+libraries, prices, or percent returns, and subscribes to no global
+listener; it is used identically, unchanged, by both charts below.
+
+### Chart integration
+
+Both `HistoricalPriceChart` and `ComparisonChart` make their own
+existing, already-owned canvas container (the `<div>` passed into
+`createChart`, never a library-generated element) keyboard-focusable
+(`tabIndex={0}`, `role="group"`, a descriptive `aria-label` naming the
+chart and its keyboard instructions). A plain `onKeyDown` prop on that
+one element — never a global or `document`-level listener — maps
+`ArrowLeft`/`ArrowRight`/`Home`/`End` to the hook's `navigate` and
+`Escape` to `clear`, calling `event.preventDefault()` only for those
+five keys; every other key, including Tab/Shift+Tab, is left
+completely untouched, so ordinary focus traversal is never trapped and
+no other control (date inputs, Apply, a preset button, the security
+selector) is ever reachable by this handler. `onBlur` also calls
+`clear`, so moving focus away from the chart clears the selection the
+same way Escape does.
+
+Each chart's existing `aria-live="polite"` readout (already present
+for mouse hover before this feature) remains the single, authoritative
+accessible data source — there is no second live region, and the
+existing non-live legend/caption structure is otherwise unchanged. A
+genuine mouse hover always takes precedence over a keyboard selection,
+exactly as it already did over nothing before this feature existed;
+the keyboard selection reappears automatically the moment hover ends,
+since it was only ever outranked, never actually cleared, while the
+hover was active.
+
+Both charts also position the installed TradingView Lightweight
+Charts v5.4.0 library's own visual crosshair to match the keyboard
+selection, via `IChartApiBase.setCrosshairPosition(price,
+horizontalPosition, seriesApi)` and `.clearCrosshairPosition()` —
+confirmed present and callable on a real chart instance by reading the
+installed package's actual compiled source
+(`node_modules/lightweight-charts/dist/lightweight-charts.development.mjs`),
+not assumed from the type declarations alone. That same source reading
+confirmed both methods hard-code `skipEvent: true` internally, so
+**neither one can ever trigger `subscribeCrosshairMove`** — there is
+no feedback loop into the existing mouse-hover state to guard against,
+and an earlier defensive suppression flag plus a broad `try`/`catch`
+around these calls (added speculatively before this was confirmed)
+were removed once it was. **Programmatic crosshair positioning is
+never treated as the accessible data source** — it is a one-way,
+best-effort visual aid only, skipped entirely while a genuine mouse
+hover is active (so it never fights the library's own pointer-driven
+crosshair), and re-run whenever the keyboard selection changes,
+including to `null` (Escape, blur, or a dataset change all funnel
+through the same path, which is what clears a stale crosshair in every
+one of those cases without case-specific cleanup code).
+
+### Dashboard
+
+`HistoricalPriceChart`'s existing `displayedBar` derivation gained one
+more precedence tier: a genuine active mouse hover, then a valid
+keyboard selection, then the existing latest-bar fallback
+(`inspectedBar ?? keyboardBar ?? latestBar`). The closing-price
+readout text and its `formatDecimalPrice` formatting are completely
+unchanged — a keyboard-selected bar is displayed exactly as a
+mouse-hovered one always was. The axis keyboard navigation moves along
+is simply `bars.map(bar => bar.session_date)`, and `bars` itself (the
+prop, not a copy) is the hook's owner identity, so a keyboard selection
+is invalidated by the exact same reference change that already
+invalidated mouse hover.
+
+### Compare
+
+`ComparisonChart`'s navigable axis is the chronological, deduplicated
+**union** of every selected security's own observed dates (`Array.from(
+new Set(series.flatMap(s => s.points.map(p => p.sessionDate)))).sort()`,
+memoized on `series` alone — recomputing this over up to five
+securities' full point arrays on every render would be wasted work on
+a render that didn't change the data). `series` itself — never the
+freshly built union array — is the hook's owner identity. A security
+missing the keyboard-selected date is reported as `N/A` in the legend,
+exactly as a security missing the mouse-hovered date already was —
+never interpolated or forward-filled. The readout is the same
+normalized cumulative percentage return the chart and legend already
+display; Compare has no underlying-close-price readout at any
+precedence tier, keyboard included, and none was added.
+
+The existing mouse-hover caption (a bare formatted date, e.g. "Jan 6,
+2026") is unchanged. A keyboard selection, which a sighted mouse user
+isn't otherwise seeing updated live beside them the way the legend
+already does, instead composes one fuller sentence naming every
+selected security's value or `N/A` (e.g. "Jan 6, 2026 — AAPL +5.25%,
+MSFT N/A") into that same single `aria-live` region — still exactly
+one live region, never a second one, and the legend itself remains a
+plain, non-live list either way.
+
+Positioning the visual crosshair requires one representative series
+API and price, not one per security. The first security in selection
+order that actually has an observation on the selected date is used —
+never unconditionally the first-selected security, and never an
+interpolated or averaged value — with that security's own actual
+`returnPercent`. A fall-through with no security having an observation
+is guarded defensively but not reachable today, since the axis is
+itself built from the union of every series' own dates. The existing
+series-reconciliation effect (add/remove/keep-in-place by symbol,
+untouched by this feature) always runs first in the same commit, so
+the map of symbol → series API it maintains is already current by the
+time the crosshair-positioning effect reads it.
+
+### Accessibility and lifecycle
+
+Both charts' focusable containers pick up a `:focus-visible` outline
+(`.price-chart__canvas:focus-visible`, `.comparison-chart__canvas:focus-visible`
+in `frontend/src/App.css`) matching the same `outline`/`outline-offset`
+convention already used throughout the rest of the application's
+controls. No global keyboard handler and no focus trap exists anywhere
+in this feature — Tab/Shift+Tab are never intercepted, and leaving the
+chart (by Tab, by click, or by Escape) always works exactly like
+leaving any other focusable element. Keyboard-selection state attaches
+via a plain `onKeyDown`/`onBlur` prop, not a new imperative subscription,
+so there is nothing new to leak or double-subscribe under React
+StrictMode's development-mode double-invoked effects; each chart's
+existing chart-creation/removal lifecycle (verified safe under
+StrictMode before this feature existed) is unmodified. A keyboard
+selection is invalidated by the same dataset-reference-identity check
+that already invalidated mouse hover, so a stale selection can never
+survive a security change, an applied-date-range change (including via
+a preset), or a Compare selection change — including when the exact
+same date string happens to reappear in a replaced dataset.
+
+**Dedicated screen-reader (VoiceOver) testing of either chart's
+`role="group"`/`aria-live` markup has not been performed.** Native
+focusable-`<button>`/`<div tabIndex>` semantics and the single
+existing `aria-live="polite"` region are relied on, but this is not a
+claim of complete accessibility coverage or certification — that
+remains to be verified directly with a screen reader, not assumed from
+markup alone.
 
 ## Application Navigation
 
@@ -777,7 +951,7 @@ user-triggered write.
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
-  output against props rather than implementation details — 534
+  output against props rather than implementation details — 623
   passing tests in total. The Watchlists feature is covered at every
   layer: the typed API client and shared `httpClient.ts` (mocked
   `fetch`, no real network calls), each of the four reusable
@@ -883,6 +1057,108 @@ user-triggered write.
   rather than assumed from native `<button>` semantics alone (see
   [Responsive and accessible
   controls](#responsive-and-accessible-controls) above).
+
+  Keyboard chart inspection (see [Keyboard Chart
+  Inspection](#keyboard-chart-inspection) above) is covered at every
+  layer. Pure-function tests for `nextSelectedDate`
+  (`frontend/src/lib/chartObservationNavigation.test.ts`) cover empty
+  and single-date axes, initial navigation with no prior selection,
+  normal forward/backward stepping, boundary clamping, nonconsecutive
+  (sparse) observation gaps, month/year boundaries, an invalid or
+  outdated `current` date falling back to the initial-navigation rule,
+  immutability of the input axis, and a property-style check that
+  every possible result is always a member of the given axis. Hook
+  tests (`frontend/src/lib/useKeyboardDateSelection.test.ts`) cover
+  initial state, navigation and boundary behavior through the hook,
+  explicit clearing (standing in for both a blur handler and a future
+  Escape handler), dataset-identity invalidation — including the same
+  date string appearing in a new dataset never resurrecting a stale
+  selection, and a fresh navigation after replacement using the
+  initial-navigation rule rather than the stale raw date — and safe
+  behavior on unmount.
+
+  Both charts' own component test suites
+  (`frontend/src/components/HistoricalPriceChart.test.tsx`,
+  `frontend/src/components/ComparisonChart.test.tsx`) extend their
+  existing, preserved hover/legend/reconciliation/cleanup tests with
+  focusability and accessible-instructions checks; ArrowLeft/ArrowRight/
+  Home/End navigation and boundary clamping; Escape and blur clearing;
+  Tab/Shift+Tab non-interference (asserting a handled key's default is
+  prevented while Tab's is not); mouse-hover precedence and its
+  restoration once a hover ends, including a stale hover from a
+  superseded dataset never overriding a valid current-dataset keyboard
+  selection; dataset-reference invalidation, including the
+  same-date-in-a-replaced-dataset case; crosshair positioning and
+  clearing via the real installed API's mocked surface; and React
+  StrictMode lifecycle safety. `ComparisonChart.test.tsx` additionally
+  covers the union-axis construction directly (including the exact
+  AAPL/MSFT worked example used to validate the design), `N/A` for a
+  security missing the selected date, and representative-series
+  crosshair positioning when the first selected security lacks an
+  observation another security has.
+
+  A mock-completeness defect was found and fixed during this work, not
+  a runtime one: two other test files (`App.test.tsx`,
+  `DashboardPage.test.tsx`) each maintain their own, independent
+  `lightweight-charts` mock, neither of which had been updated to
+  include `setCrosshairPosition`/`clearCrosshairPosition` when those
+  calls were added to `HistoricalPriceChart.tsx` — reading the
+  installed library's actual compiled source confirmed both methods
+  are unconditionally present on a real chart instance, so a broad
+  `try`/`catch` added as an initial, speculative guard around them was
+  removed once this was confirmed, and the two stale mocks (plus, for
+  symmetry, `ComparisonChart.test.tsx`/`ComparisonPage.test.tsx`'s own
+  mocks) were corrected instead.
+
+  These additions bring the frontend suite to **623 passing tests**
+  (up from 534): the shared navigation utility and hook contributed 37
+  (25 pure-function, 12 hook), Dashboard's integration contributed 26,
+  and Compare's integration contributed 26. A prior report of Compare's
+  own test-category breakdown summed to 25 rather than the actual 26 —
+  the "representative-series crosshair positioning" describe block
+  contains four tests, not three (`positions the crosshair against the
+  first selected security that actually has an observation on the
+  date`, `clears the crosshair via Escape`, `clears a stale crosshair
+  when the series dataset is replaced`, and `uses the correct, current
+  series API after a selected security is removed and re-added`) —
+  reconciled directly by counting `it(` blocks before and after that
+  work, with no test file modified to produce this count. This was a
+  reporting slip, not a test or code failure.
+
+  **Manual Chrome verification (not automated) confirmed 28 of 28
+  completed checks**, in three groups: **Dashboard (12/12)** — keyboard
+  focus and a visible focus ring; the accessible name naming the
+  security and instructions; Tab focus alone never changing the
+  displayed observation; ArrowLeft/ArrowRight/Home/End navigation and
+  boundary clamping; the visual crosshair following the keyboard
+  selection; the closing-price readout matching the selection; Escape
+  and focus-loss clearing; Tab/Shift+Tab remaining unrestricted; mouse
+  hover taking precedence while active and the keyboard selection
+  restoring on mouse-leave; a date-preset change invalidating a stale
+  selection; and a security change leaving no stale readout or
+  crosshair. **Compare (10/10)** — the same focus/navigation/crosshair/
+  precedence/clearing behavior, plus every selected security appearing
+  in the legend, the keyboard caption including the date and each
+  security's normalized return or `N/A` with no interpolation, a preset
+  change invalidating a stale selection, adding/removing a security
+  handled correctly, and no runtime console errors. **Mobile (6/6)** —
+  390px and 320px, focus ring intact, no horizontal overflow, readouts
+  readable, no clipping or layout shift, existing date presets still
+  working.
+
+  **Six VoiceOver checks were not performed and remain explicitly
+  NOT VERIFIED, not failed** — this phase relies on native
+  `<button>`/`tabIndex`/`aria-live` semantics, but that is not a claim
+  of screen-reader-verified or fully accessible behavior; dedicated
+  screen-reader testing remains outstanding (see [Accessibility and
+  lifecycle](#accessibility-and-lifecycle) above). The
+  representative-series crosshair-positioning path (Compare choosing a
+  security other than the first-selected one) was likewise not
+  exercised in Chrome — the current development dataset has identical
+  date coverage across all five registered securities (verified
+  directly by query, not assumed), so no naturally-occurring gap
+  exists to test it against; it is covered by the automated test noted
+  above only.
 - **CI:** the backend job provisions a PostgreSQL service container,
   creates a dedicated test database, applies the Alembic migration to
   it, and runs the full backend test suite against it. The frontend

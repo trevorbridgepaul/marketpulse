@@ -44,7 +44,11 @@ calendar-aware month subtraction and month-end clamping — that apply
 their computed range immediately, alongside the existing custom
 Start/End date inputs and Apply button; a preset click never changes
 which security or securities are currently selected (see Implemented,
-below). A separate Compare view lets a
+below). Both charts can also be inspected with a keyboard — arrow
+keys, Home, and End move through actual observations, with a
+programmatic visual crosshair and an accessible readout kept in sync
+alongside the existing mouse hover (see Implemented, below). A
+separate Compare view lets a
 user select 2–5 registered securities and see their cumulative
 percentage returns plotted on one shared-baseline chart. A persistent,
 PostgreSQL-backed watchlist feature — seven REST endpoints to create,
@@ -152,10 +156,64 @@ for the mechanism. Real-time streaming is still planned.
   Dashboard/Compare integration tests exercising preservation of the
   selected security/securities, rapid-preset stale-batch discarding,
   and interaction with manual editing and Watchlists-handoff-seeded
-  selections — part of the 534 frontend tests noted below; see
+  selections — part of the 623 frontend tests noted below; see
   [Historical Date Range
   Presets](docs/architecture.md#historical-date-range-presets) for the
   full design.
+- Keyboard-accessible chart inspection on both Dashboard and Compare
+  (`frontend/src/lib/chartObservationNavigation.ts`,
+  `frontend/src/lib/useKeyboardDateSelection.ts`,
+  `frontend/src/components/HistoricalPriceChart.tsx`,
+  `frontend/src/components/ComparisonChart.tsx`): each chart's
+  existing canvas container is keyboard-focusable (`tabIndex={0}`,
+  with a visible focus ring matching the rest of the app's controls)
+  and carries a descriptive accessible name plus short instructions.
+  ArrowLeft/ArrowRight step through the chart's actual observations —
+  Dashboard's selected security's own bars, or Compare's chronological
+  union of every selected security's own observed dates, never a
+  per-security axis — and Home/End jump to the first/last, all
+  clamping rather than wrapping at the boundaries. Escape, or moving
+  focus away from the chart, clears the keyboard selection. The
+  existing React-owned, `aria-live="polite"` readout on each chart
+  (Dashboard's closing-price caption; Compare's comparison caption,
+  extended so a keyboard selection names every selected security's
+  normalized return or "N/A" in one sentence) is the one authoritative
+  accessible data source — never the chart library's own visual
+  crosshair, which is positioned programmatically
+  (`setCrosshairPosition`/`clearCrosshairPosition`) purely as a
+  best-effort visual aid for sighted keyboard users, confirmed by
+  reading the installed TradingView Lightweight Charts v5.4.0 source
+  directly to never feed back into the existing mouse-hover state. An
+  active mouse hover always takes precedence over a keyboard selection,
+  and the keyboard selection reappears the instant the mouse leaves;
+  changing the selected security, the applied date range (including
+  via a preset), or the Compare selection invalidates a stale keyboard
+  selection through the same dataset-reference-identity check the
+  existing mouse-hover state already used, so a prior selection can
+  never resurrect merely because an identical date string happens to
+  reappear in a new dataset. Compare's keyboard readout exposes the
+  same normalized cumulative percentage returns the chart and legend
+  already show — never underlying close prices, which remain outside
+  Compare's scope entirely, unchanged by this feature; a security with
+  no observation on the selected date is reported as "N/A", never
+  interpolated or forward-filled. No new dependency was introduced.
+  Covered by dedicated pure-function and hook tests
+  (`frontend/src/lib/chartObservationNavigation.test.ts`,
+  `frontend/src/lib/useKeyboardDateSelection.test.ts`) and extensive
+  component-level tests on both charts — part of the 623 frontend
+  tests noted below (up from 534); see [Keyboard Chart
+  Inspection](docs/architecture.md#keyboard-chart-inspection) for the
+  full design. Manually verified in Chrome: 28 of 28 completed checks
+  passed across Dashboard, Compare, and responsive layouts at 390px
+  and 320px — see [Testing Strategy](docs/architecture.md#testing-strategy)
+  for the exact breakdown. Dedicated VoiceOver testing was not
+  performed; six screen-reader checks remain unverified, not failed.
+  The representative-series crosshair-positioning path (Compare
+  choosing a security other than the first-selected one, when that
+  first security lacks an observation another has) is covered by
+  automated tests only — the current development dataset has identical
+  date coverage across all five registered securities, so this
+  specific path has not been exercised in Chrome.
 - PostgreSQL 16 running locally via Docker Compose, with a named
   volume for data persistence
 - SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
@@ -226,7 +284,7 @@ for the mechanism. Real-time streaming is still planned.
   use an accessible inline two-step confirm/cancel control, not
   `window.confirm()` or a modal. Name validation (non-blank, trimmed)
   happens client-side before any request, mirroring the database's own
-  constraint. Covered by a dedicated share of the project's 534
+  constraint. Covered by a dedicated share of the project's 623
   frontend tests (component, page-level, and navigation-integration
   tests together), including coverage for React StrictMode's
   development-mode double-invoked effects. See
@@ -268,7 +326,7 @@ for the mechanism. Real-time streaming is still planned.
   by dedicated reducer tests (`frontend/src/lib/navigation.test.ts`),
   initial-selection tests on `DashboardPage`/`ComparisonPage`, and
   App-level handoff integration tests (`frontend/src/App.test.tsx`),
-  part of the 534 frontend tests noted above — see
+  part of the 623 frontend tests noted above — see
   [Testing Strategy](docs/architecture.md#testing-strategy) for the
   full breakdown, including which parts of this feature were verified
   manually in Chrome rather than by an automated test.
