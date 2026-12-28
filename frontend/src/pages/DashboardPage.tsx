@@ -67,6 +67,15 @@ function DashboardPage({ initialSymbol }: DashboardPageProps) {
 
   const [barsRecord, setBarsRecord] = useState<BarsRequestRecord | null>(null)
 
+  // Shared by both the Apply button and a preset click -- a preset reports
+  // an already-computed, already-valid range via onPresetSelect (see
+  // DateRangeControls), so it applies immediately through this same
+  // setter rather than going through Apply's own validation a second time.
+  function applyRange(start: string, end: string) {
+    setAppliedStart(start)
+    setAppliedEnd(end)
+  }
+
   // Load the registered securities once on mount. `active` is flipped by
   // this effect's own cleanup before any later run of this effect starts,
   // so a response that arrives after cleanup -- cancelled or not, and even
@@ -184,10 +193,8 @@ function DashboardPage({ initialSymbol }: DashboardPageProps) {
           draftEnd={draftEnd}
           onDraftStartChange={setDraftStart}
           onDraftEndChange={setDraftEnd}
-          onApply={(start, end) => {
-            setAppliedStart(start)
-            setAppliedEnd(end)
-          }}
+          onApply={applyRange}
+          onPresetSelect={(_preset, start, end) => applyRange(start, end)}
           disabled={selectedSymbol === null}
         />
       </section>

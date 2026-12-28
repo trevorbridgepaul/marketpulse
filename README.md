@@ -37,7 +37,14 @@ actually run against, never in this repository. Read-only REST
 endpoints expose whatever securities and bars a given installation has
 actually ingested, and the React dashboard calls them directly to
 render an interactive historical price chart and a performance
-metrics panel over the selected range. A separate Compare view lets a
+metrics panel over the selected range. Both Dashboard and Compare also
+offer four quick calendar-based date-range presets (1M/3M/6M/1Y) —
+rolling periods ending on today's local calendar date, computed with
+calendar-aware month subtraction and month-end clamping — that apply
+their computed range immediately, alongside the existing custom
+Start/End date inputs and Apply button; a preset click never changes
+which security or securities are currently selected (see Implemented,
+below). A separate Compare view lets a
 user select 2–5 registered securities and see their cumulative
 percentage returns plotted on one shared-baseline chart. A persistent,
 PostgreSQL-backed watchlist feature — seven REST endpoints to create,
@@ -103,6 +110,52 @@ for the mechanism. Real-time streaming is still planned.
   single-bar range shows "N/A" for daily change and period return
   (there is no prior bar to compare against). Period return is a raw,
   unadjusted close-to-close price return and excludes dividends.
+- Quick historical date-range presets on Dashboard and Compare
+  (`frontend/src/lib/calendarDate.ts`,
+  `frontend/src/components/DateRangeControls.tsx`): four buttons —
+  1M, 3M, 6M, 1Y — each a rolling calendar period ending on today's
+  local calendar date, computed by `calculatePresetDateRange` via
+  calendar-aware month subtraction (`subtractCalendarMonths`) with
+  month-end and leap-year clamping (e.g. a "1M" preset ending Mar 31
+  starts Feb 28/29, never rolling forward into March) rather than
+  fixed-30-day arithmetic; both the start and end dates are inclusive,
+  consistent with the backend's existing inclusive daily-bars
+  filtering. `ALL` is deliberately not offered — there is no
+  well-defined calendar-month length for it, and no
+  earliest-available-data boundary yet to anchor it to. Clicking a
+  preset mirrors its computed range into the existing Start/End date
+  inputs and applies it immediately (via each page's own existing
+  `applyRange`), without a second Apply click; the existing custom
+  Start/End inputs and Apply button remain fully available and still
+  require an explicit Apply for a hand-typed range. A preset click
+  never changes which security (Dashboard) or securities (Compare)
+  are currently selected, and reuses each page's existing
+  `AbortController` and stale-response protections for the resulting
+  fetch exactly as a manual Apply would. Which preset, if any, is
+  currently "active" is derived fresh on every render by comparing
+  the draft dates to what each preset would compute right now — there
+  is no separate stored flag, so editing a date away from a preset's
+  range clears its active indicator for free. Preset buttons are
+  native `<button type="button">` elements in a `role="group"`,
+  marked with `aria-pressed`, wrap onto additional lines rather than
+  overflow at narrow widths, and were manually verified in Chrome at
+  390px and 320px alongside the rest of each page's controls. Preset
+  ranges are calendar periods, not limited to actual trading
+  sessions — a chart or comparison still only shows whatever daily
+  bars actually exist in that range; no data is invented to fill
+  non-trading days, and no live/real-time price is implied. Selected
+  ranges are not persisted in the URL or across a reload, consistent
+  with the rest of this app's in-memory-only navigation and selection
+  state. Covered by dedicated calendar-arithmetic boundary tests
+  (`frontend/src/lib/calendarDate.test.ts`), component tests
+  (`frontend/src/components/DateRangeControls.test.tsx`), and
+  Dashboard/Compare integration tests exercising preservation of the
+  selected security/securities, rapid-preset stale-batch discarding,
+  and interaction with manual editing and Watchlists-handoff-seeded
+  selections — part of the 534 frontend tests noted below; see
+  [Historical Date Range
+  Presets](docs/architecture.md#historical-date-range-presets) for the
+  full design.
 - PostgreSQL 16 running locally via Docker Compose, with a named
   volume for data persistence
 - SQLAlchemy ORM models (`Security`, `DailyPriceBar`) for historical
@@ -173,7 +226,7 @@ for the mechanism. Real-time streaming is still planned.
   use an accessible inline two-step confirm/cancel control, not
   `window.confirm()` or a modal. Name validation (non-blank, trimmed)
   happens client-side before any request, mirroring the database's own
-  constraint. Covered by a dedicated share of the project's 486
+  constraint. Covered by a dedicated share of the project's 534
   frontend tests (component, page-level, and navigation-integration
   tests together), including coverage for React StrictMode's
   development-mode double-invoked effects. See
@@ -215,7 +268,7 @@ for the mechanism. Real-time streaming is still planned.
   by dedicated reducer tests (`frontend/src/lib/navigation.test.ts`),
   initial-selection tests on `DashboardPage`/`ComparisonPage`, and
   App-level handoff integration tests (`frontend/src/App.test.tsx`),
-  part of the 486 frontend tests noted above — see
+  part of the 534 frontend tests noted above — see
   [Testing Strategy](docs/architecture.md#testing-strategy) for the
   full breakdown, including which parts of this feature were verified
   manually in Chrome rather than by an automated test.
