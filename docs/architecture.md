@@ -29,7 +29,12 @@ user-selected securities and renders their cumulative percentage
 returns, normalized to a single shared baseline date, on one chart
 (`ComparisonChart`) — no new backend route or endpoint exists for
 this; it reuses the same read-only daily-bars data already served for
-the dashboard. A third page, `WatchlistsPage`, reachable via the same
+the dashboard. Both `DashboardPage` and `ComparisonPage` also offer
+four quick calendar-based date-range presets (1M/3M/6M/1Y) through a
+shared `DateRangeControls` component and
+`frontend/src/lib/calendarDate.ts` — see [Historical Date Range
+Presets](#historical-date-range-presets) below — applied immediately
+on click with no change to the backend contract above. A third page, `WatchlistsPage`, reachable via the same
 navigation (now Dashboard/Compare/Watchlists), calls the seven
 `/api/v1/watchlists` routes through a separate typed client
 (`watchlistsApi.ts`) that shares its HTTP/error-handling plumbing
@@ -305,6 +310,121 @@ for it:
 5. The resulting series are rendered on `ComparisonChart`. Securities
    with no usable data, or whose request failed outright, are excluded
    and reported, never silently dropped or forward-filled.
+
+## Historical Date Range Presets
+
+### Date calculation
+
+`frontend/src/lib/calendarDate.ts` adds a `HistoricalRangePreset` type
+(`'1M' | '3M' | '6M' | '1Y'`) and two functions on top of the module's
+existing local-calendar-date helpers:
+
+- `subtractCalendarMonths(value, months)` subtracts whole calendar
+  months from a `YYYY-MM-DD` string, clamping the day-of-month to the
+  target month's actual length (via a `daysInMonth` helper built on
+  the same `setFullYear`-based, UTC-free convention as the rest of the
+  module) rather than letting `Date#setMonth` overflow into the
+  following month — "Mar 31 minus 1 month" clamps to Feb 28 (Feb 29 in
+  a leap year), not "Apr 2".
+- `calculatePresetDateRange(preset, end)` returns the inclusive
+  `{ start, end }` window for a rolling preset ending on the given
+  `end` date: `start = subtractCalendarMonths(end, PRESET_MONTHS[preset])`,
+  with `PRESET_MONTHS` mapping `1M/3M/6M/1Y` to `1/3/6/12`. `end` is
+  returned verbatim — the function never reads the clock itself;
+  callers wanting "through today" pass `todayAsCalendarDate()` in
+  themselves.
+
+Both functions operate entirely in local-calendar semantics,
+consistent with the rest of the module (never `toISOString()`, never
+the multi-arg `Date` constructor) — a preset computed just before or
+after local midnight is never off by a UTC day. `ALL` is deliberately
+not a member of `HistoricalRangePreset`: it has no well-defined
+calendar-month length, and there is no earliest-available-data
+boundary yet to anchor it to.
+
+### DateRangeControls
+
+`frontend/src/components/DateRangeControls.tsx` renders four preset
+buttons (`1M`, `3M`, `6M`, `1Y`, in that fixed order) only when a new,
+optional `onPresetSelect` prop is supplied — omitted, the component
+renders exactly as it did before presets existed, so no existing
+caller's behavior changed. Each preset's range comes from
+`calculatePresetDateRange`, the same shared utility described above;
+`today` is read once per render (not once per button) so every
+preset's active check and the click handler itself agree on the same
+"now" within a single render.
+
+Clicking a preset clears any existing validation message, computes its
+range, mirrors `{ start, end }` into the draft inputs via the existing
+`onDraftStartChange`/`onDraftEndChange` props (exactly as if the user
+had typed those dates), and reports the range to the caller via
+`onPresetSelect(preset, start, end)`. The component never calls
+`onApply` itself — whether and when to actually apply a preset's range
+is entirely the caller's decision, kept out of this component on
+purpose.
+
+Which preset (if any) is "active" is derived fresh on every render —
+`isPresetActive` compares the current `draftStart`/`draftEnd` against
+what each preset would compute right now — rather than tracked as
+separate state. This is what makes editing a date away from a preset's
+range clear its active indicator automatically: once a typed date
+stops matching, the comparison simply stops being true, with nothing
+to reset by hand. The active preset is surfaced via `aria-pressed` on
+its button. The component makes no API calls of its own, for presets
+or otherwise — it only computes dates and reports them via props, the
+same division of responsibility it already had before presets existed.
+
+### Dashboard and Compare integration
+
+`DashboardPage` and `ComparisonPage` each wire
+`onPresetSelect={(_preset, start, end) => applyRange(start, end)}`,
+the same `applyRange` function their own Apply button already calls.
+A preset's computed range is valid by construction, so it skips
+Apply's own manual-input validation and applies immediately — in the
+same React update as the mirrored draft-date change
+`DateRangeControls` already made, so a preset click never produces an
+intermediate render with mismatched draft/applied state.
+
+Because `applyRange` only updates the applied date-range state, a
+preset click never touches `selectedSymbol` (Dashboard) or the
+selected comparison securities (Compare) — the currently selected
+security/securities are preserved across a preset click exactly as
+they are across a manual Apply. The resulting data fetch reuses each
+page's existing `AbortController` + stale-response-guard effect
+(Dashboard) and per-symbol `Promise.allSettled` batch with a shared
+`AbortController` (Compare) completely unchanged — a preset-triggered
+fetch is handled identically to a manual-Apply-triggered one,
+including a rapid second preset click (or Apply) correctly
+aborting/discarding the now-stale first batch. No backend route,
+request shape, or API contract changed to support this feature.
+
+### Responsive and accessible controls
+
+The preset button row (`.date-range-controls__presets`) is a plain
+`display: flex; flex-wrap: wrap` container, so buttons wrap onto
+additional lines at narrow widths without a dedicated
+breakpoint-specific media query. Manually verified in Chrome at 390px
+and 320px, alongside the rest of each page's date-range and chart
+controls, with no horizontal page overflow. Preset buttons are native
+`<button type="button">` elements inside a `role="group"` with an
+`aria-label`, so they receive standard keyboard focus and activation
+behavior from the browser rather than custom key-handling code, and
+pick up the same existing `:focus-visible` outline style already
+defined for the rest of `.date-range-controls`. The active preset (if
+any) is exposed via `aria-pressed`, computed as described above.
+Keyboard activation was manually verified in Chrome: tabbing to a
+preset button and activating it with either Enter or Space applied
+that preset and updated the chart, consistent with the standard,
+unmodified `<button>` semantics these controls rely on rather than any
+custom key-handling code. The `aria-pressed` state was also manually
+inspected directly in Chrome DevTools, confirming `aria-pressed="true"`
+on the active preset and `aria-pressed="false"` on the others — this
+is a manual inspection of the rendered markup, not a screen-reader
+test. Dedicated screen-reader testing of this `role="group"`/
+`aria-pressed` markup has not been performed in this phase; that
+remains to be verified directly rather than assumed from native
+semantics alone. Keyboard-accessible chart crosshair navigation is a
+separate, unimplemented future enhancement, unrelated to this feature.
 
 ## Application Navigation
 
@@ -657,7 +777,7 @@ user-triggered write.
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
-  output against props rather than implementation details — 486
+  output against props rather than implementation details — 534
   passing tests in total. The Watchlists feature is covered at every
   layer: the typed API client and shared `httpClient.ts` (mocked
   `fetch`, no real network calls), each of the four reusable
@@ -707,6 +827,62 @@ user-triggered write.
   The 6+-member and inactive-security cases have automated coverage
   (above) but were not exercised in that manual pass, against the
   current five-security development registry.
+
+  The historical date-range presets feature (see [Historical Date
+  Range Presets](#historical-date-range-presets) above) is covered at
+  every layer: calendar-arithmetic boundary tests for
+  `calculatePresetDateRange` in `frontend/src/lib/calendarDate.test.ts`
+  (each preset's exact month count, month-end/leap-year clamping
+  applied through the preset helper itself, and confirmation that it
+  never reads the clock); a dedicated `DateRangeControls` component
+  test suite (`frontend/src/components/DateRangeControls.test.tsx`)
+  covering all four preset buttons rendering only when
+  `onPresetSelect` is supplied, correct per-preset computed ranges,
+  the active-preset `aria-pressed` indicator and its clearing on a
+  manual edit, a preset click never calling `onApply`, and existing
+  manual-Apply/validation behavior remaining unaffected by the preset
+  row's presence; and `DashboardPage`/`ComparisonPage` integration
+  tests covering the four buttons rendering, the selected
+  security/securities being preserved across a preset click, a second
+  preset click correctly discarding a stale in-flight fetch (or
+  comparison batch) when clicked before the first resolves, requiring
+  Apply again after a manual edit that follows a preset click, a
+  preset correctly replacing an invalid manual draft and clearing its
+  validation message, and a preset applying correctly against a
+  security/securities seeded by a Watchlists handoff. These bring the
+  frontend suite to the 534 passing tests noted above (up from 486).
+
+  Manual Chrome verification (not automated) separately confirmed 25
+  of 25 checks, in four groups:
+
+  - **Dashboard (6/6):** 1M/3M/6M/1Y each correctly update the applied
+    dates and the rendered chart, the selected security is unaffected,
+    and a preset applies without an extra Apply click.
+  - **Compare (8/8):** all four presets refresh the rendered
+    comparison, the selected securities are preserved, custom date
+    edits still require Apply, rapid preset switching leaves only the
+    latest range's results displayed, and the existing comparison
+    legend and return calculations remain correct.
+  - **Responsive/mobile (8/8):** at 390px and 320px, the preset row,
+    date inputs, and charts fit without horizontal page overflow, with
+    the preset buttons wrapping onto additional lines as needed.
+  - **Additional validation/accessibility (3/3):** entering a Start
+    date after the End date, clicking Apply, and confirming the
+    validation error appears; then clicking the 1M preset and
+    confirming the error disappears and the chart updates (invalid-date
+    recovery through a preset); tabbing to a preset button and
+    activating it with both Enter and Space, confirming the chart
+    updates (keyboard activation); and inspecting the preset buttons in
+    Chrome DevTools, confirming `aria-pressed="true"` on the active
+    preset and `aria-pressed="false"` on the others (a manual markup
+    inspection, not a screen-reader test).
+
+  Dedicated screen-reader testing of the preset row's
+  `role="group"`/`aria-pressed` markup has not been performed in this
+  phase; that remains to be verified directly with a screen reader
+  rather than assumed from native `<button>` semantics alone (see
+  [Responsive and accessible
+  controls](#responsive-and-accessible-controls) above).
 - **CI:** the backend job provisions a PostgreSQL service container,
   creates a dedicated test database, applies the Alembic migration to
   it, and runs the full backend test suite against it. The frontend
