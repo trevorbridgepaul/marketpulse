@@ -793,3 +793,106 @@
   font-size: 0.85rem;
   color: var(--color-text-muted);
 }
+
+.watchlist-performance-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.watchlist-performance-overview__heading {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.watchlist-performance-overview__disclaimer,
+.watchlist-performance-overview__range {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.watchlist-performance-overview__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 0;
+}
+
+.watchlist-performance-overview__summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.watchlist-performance-overview__summary-item dt {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.watchlist-performance-overview__summary-item dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watchlist-performance-overview__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.watchlist-performance-overview__item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.watchlist-performance-overview__item:last-child {
+  border-bottom: none;
+}
+
+.watchlist-performance-overview__symbol {
+  font-weight: 600;
+  min-width: 56px;
+}
+
+.watchlist-performance-overview__return {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.watchlist-performance-overview__return--positive {
+  color: var(--color-accent);
+}
+
+.watchlist-performance-overview__return--negative {
+  color: var(--color-danger);
+}
+
+.watchlist-performance-overview__return--neutral {
+  color: var(--color-text);
+}
+
+.watchlist-performance-overview__detail {
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 480px) {
+  .watchlist-performance-overview__item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
