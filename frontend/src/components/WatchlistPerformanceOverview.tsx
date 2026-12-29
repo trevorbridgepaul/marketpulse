@@ -177,7 +177,13 @@ function WatchlistPerformanceOverview({ members }: WatchlistPerformanceOverviewP
 
   return (
     <section className="watchlist-performance-overview" aria-label="Watchlist performance overview">
-      <h3 className="watchlist-performance-overview__heading">Performance Overview</h3>
+      {/* h2, not h3: WatchlistsPage (and the rest of this frontend) has no
+          existing heading element at all today, confirmed directly in
+          source -- an h3 here would skip a level with nothing above it
+          to anchor to. h2 is the smallest correct choice given that,
+          without adding a heading anywhere else just to justify a
+          deeper one. */}
+      <h2 className="watchlist-performance-overview__heading">Performance Overview</h2>
       <p className="watchlist-performance-overview__disclaimer">
         Price-based historical returns only -- no holdings, position weighting, dividends, or real-time prices are
         reflected here.

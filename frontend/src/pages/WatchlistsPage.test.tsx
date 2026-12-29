@@ -39,6 +39,23 @@ vi.mock('../api/marketDataApi', async (importOriginal) => {
   }
 })
 
+// The real WatchlistPerformanceOverview mounts whenever a watchlist is
+// selected -- only its own data-fetching call is mocked here (mirroring
+// how DashboardPage.test.tsx/ComparisonPage.test.tsx mock the chart
+// *library*, not the chart *component*), so this suite exercises the
+// real mount/unmount/remount/prop-passing integration, not a stand-in.
+const { fetchWatchlistPerformanceMock } = vi.hoisted(() => ({
+  fetchWatchlistPerformanceMock: vi.fn(),
+}))
+
+vi.mock('../lib/fetchWatchlistPerformance', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/fetchWatchlistPerformance')>()
+  return {
+    ...actual,
+    fetchWatchlistPerformance: fetchWatchlistPerformanceMock,
+  }
+})
+
 const { ApiError } = await import('../api/marketDataApi')
 
 const AAPL: Security = { id: 1, symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ', is_active: true }
@@ -91,6 +108,18 @@ beforeEach(() => {
   deleteWatchlistMock.mockReset()
   addWatchlistSecurityMock.mockReset()
   removeWatchlistSecurityMock.mockReset()
+  // A harmless default so every existing test here -- none of which are
+  // about performance data -- doesn't leave WatchlistPerformanceOverview
+  // stuck loading forever once it mounts for a selected watchlist. Must
+  // resolve with exactly one entry per requested symbol, in the same
+  // order -- the real fetchWatchlistPerformance's own proven contract
+  // (Phase 3A) -- never a fixed-length array, which the component
+  // correctly assumes it can rely on positionally. Tests that actually
+  // care about this behavior override it explicitly.
+  fetchWatchlistPerformanceMock.mockReset()
+  fetchWatchlistPerformanceMock.mockImplementation((symbols: string[]) =>
+    Promise.resolve(symbols.map((symbol) => ({ symbol, status: 'unavailable' as const, reason: 'no-data' as const }))),
+  )
 })
 
 afterEach(() => {
@@ -1385,5 +1414,194 @@ describe('WatchlistsPage - compare from watchlist', () => {
     expect(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' })).toBeInTheDocument()
     expect(screen.getByLabelText('Add security')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: "Compare Tech's securities" })).toBeInTheDocument()
+  })
+})
+
+describe('WatchlistsPage - performance overview integration', () => {
+  it('renders no overview section when no watchlist is selected', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+
+    render(<WatchlistsPage />)
+    await screen.findByText('Tech')
+
+    expect(screen.queryByText('Performance Overview')).not.toBeInTheDocument()
+    expect(fetchWatchlistPerformanceMock).not.toHaveBeenCalled()
+  })
+
+  it('mounts the overview after selecting a watchlist, with its real membership', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+
+    expect(await screen.findByText('Performance Overview')).toBeInTheDocument()
+    expect(fetchWatchlistPerformanceMock).toHaveBeenCalledWith(
+      ['AAPL', 'MSFT'],
+      expect.any(String),
+      expect.any(String),
+      expect.anything(),
+    )
+  })
+
+  it('remounts the overview with the newly selected watchlist\'s own membership when switching', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    const growth = makeWatchlist({ id: 2, name: 'Growth', securities: [membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech, growth])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await waitFor(() => expect(fetchWatchlistPerformanceMock).toHaveBeenLastCalledWith(['AAPL'], expect.anything(), expect.anything(), expect.anything()))
+
+    fireEvent.click(screen.getByText('Growth'))
+    await waitFor(() =>
+      expect(fetchWatchlistPerformanceMock).toHaveBeenLastCalledWith(
+        ['MSFT'],
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      ),
+    )
+
+    expect(screen.getByText('Performance Overview')).toBeInTheDocument()
+  })
+
+  it('removes the overview entirely once the selected watchlist is deleted', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    deleteWatchlistMock.mockResolvedValue(undefined)
+    getWatchlistsMock.mockResolvedValueOnce([])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    expect(await screen.findByText('Performance Overview')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Tech' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm deleting Tech' }))
+
+    await waitFor(() => expect(screen.getByText('Select a watchlist to view its securities.')).toBeInTheDocument())
+    expect(screen.queryByText('Performance Overview')).not.toBeInTheDocument()
+  })
+
+  it('refetches with the updated membership after a security is added', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [] })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    addWatchlistSecurityMock.mockResolvedValue({ ...tech, securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(AAPL)] }])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await waitFor(() => expect(fetchWatchlistPerformanceMock).not.toHaveBeenCalled()) // empty watchlist, no fetch yet
+
+    fireEvent.change(screen.getByLabelText('Add security'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    await waitFor(() =>
+      expect(fetchWatchlistPerformanceMock).toHaveBeenCalledWith(
+        ['AAPL'],
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      ),
+    )
+  })
+
+  it('refetches with the updated membership after a security is removed', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    removeWatchlistSecurityMock.mockResolvedValue(undefined)
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, securities: [membership(MSFT)] }])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await waitFor(() =>
+      expect(fetchWatchlistPerformanceMock).toHaveBeenLastCalledWith(
+        ['AAPL', 'MSFT'],
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove AAPL from this watchlist' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removing AAPL from this watchlist' }))
+
+    await waitFor(() =>
+      expect(fetchWatchlistPerformanceMock).toHaveBeenLastCalledWith(
+        ['MSFT'],
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      ),
+    )
+  })
+
+  it('does not trigger an additional performance fetch for a mutation that leaves the selected membership unchanged', async () => {
+    // Renaming the *selected* watchlist is the cleanest realistic example
+    // of "a mutation that doesn't change selected membership": it never
+    // touches `selectedWatchlistId` (so the overview is never unmounted
+    // or remounted -- unlike switching watchlists, which necessarily
+    // tears down and rebuilds it, correctly producing a fresh fetch every
+    // time), yet it still replaces the *entire* watchlists array via
+    // refreshWatchlists() -- a brand-new `tech` object and a brand-new
+    // `securities` array, even though the actual member symbols are
+    // identical to before.
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValueOnce([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    renameWatchlistMock.mockResolvedValue({ ...tech, name: 'Tech Stocks' })
+    getWatchlistsMock.mockResolvedValueOnce([{ ...tech, name: 'Tech Stocks', securities: [membership(AAPL)] }])
+
+    render(<WatchlistsPage />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await waitFor(() => expect(fetchWatchlistPerformanceMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.change(screen.getByLabelText('Rename watchlist'), { target: { value: 'Tech Stocks' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(renameWatchlistMock).toHaveBeenCalledWith(1, 'Tech Stocks'))
+    await screen.findByText('Tech Stocks')
+
+    // The overview was never unmounted (Tech stayed selected throughout)
+    // and its own member symbols are unchanged -- no new fetch should
+    // have fired for the rename's own refresh.
+    expect(screen.getByText('Performance Overview')).toBeInTheDocument()
+    expect(fetchWatchlistPerformanceMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still forwards onOpenInDashboard correctly with the performance section also mounted', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL])
+    const onOpenInDashboard = vi.fn()
+
+    render(<WatchlistsPage onOpenInDashboard={onOpenInDashboard} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await screen.findByText('Performance Overview')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open AAPL in Dashboard' }))
+
+    expect(onOpenInDashboard).toHaveBeenCalledWith('AAPL')
+  })
+
+  it('still forwards onCompareWatchlist correctly with the performance section also mounted', async () => {
+    const tech = makeWatchlist({ id: 1, name: 'Tech', securities: [membership(AAPL), membership(MSFT)] })
+    getWatchlistsMock.mockResolvedValue([tech])
+    getSecuritiesMock.mockResolvedValue([AAPL, MSFT])
+    const onCompareWatchlist = vi.fn()
+
+    render(<WatchlistsPage onCompareWatchlist={onCompareWatchlist} />)
+    fireEvent.click(await screen.findByText('Tech'))
+    await screen.findByText('Performance Overview')
+
+    fireEvent.click(screen.getByRole('button', { name: "Compare Tech's securities" }))
+
+    expect(onCompareWatchlist).toHaveBeenCalledWith(['AAPL', 'MSFT'])
   })
 })
