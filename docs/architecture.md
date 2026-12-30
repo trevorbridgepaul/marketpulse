@@ -53,16 +53,18 @@ A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
 development database through the provider client, transformation
 layer, and ingestion service described below. This path is implemented
-and tested end to end, but has not yet been exercised against the real
-Alpaca API, and nothing about it is reachable through the FastAPI
-backend or the frontend.
+and tested end to end, and has since been exercised against the real
+Alpaca API (via manual CLI backfill and incremental-refresh
+verification — see [Incremental Refresh
+Policy](#incremental-refresh-policy) below), but nothing about it is
+reachable through the FastAPI backend or the frontend.
 
 ```mermaid
 graph LR
     subgraph Running Today
         FE["React + TypeScript Frontend<br/>(dashboard: security + date-range selection,<br/>price summary, price chart, performance metrics;<br/>compare: 2-5 securities, shared-baseline return chart;<br/>watchlists: create/rename/delete, add/remove membership)"]
         BE["FastAPI Backend<br/>(GET /health, read-only /api/v1/securities,<br/>/api/v1/watchlists CRUD + membership)"]
-        CLI["market_data_cli.py<br/>(register-security, ingest-history)"]
+        CLI["market_data_cli.py<br/>(register-security, ingest-history, refresh-all)"]
         DB["PostgreSQL 16<br/>(securities, daily_price_bars,<br/>watchlists, watchlist_securities)"]
     end
 
@@ -71,7 +73,7 @@ graph LR
     FE -->|REST over HTTP, via a Vite dev proxy| BE
     BE -->|SQLAlchemy, via repositories and Alembic| DB
     CLI -->|via the ingestion service and repository layer| DB
-    CLI -->|historical daily bars -- implemented, not yet exercised against the real API| ALPACA
+    CLI -->|historical daily bars -- manually verified against the real API| ALPACA
 ```
 
 ## Currently Implemented Components
@@ -210,7 +212,12 @@ graph LR
   `AlpacaBarsClient` — historical daily stock bars, with complete
   pagination, cycle/max-page safeguards, and bounded retry with backoff
   for transient HTTP and transport failures. Tested entirely with
-  `httpx.MockTransport`; no real network call has been made yet.
+  `httpx.MockTransport` in the automated suite (no real network call in
+  CI); manually exercised against the real Alpaca API via the CLI
+  (`ingest-history`, `backfill_runner.py`, and `refresh-all`) on this
+  project's own local development database — see [Incremental Refresh
+  Policy](#incremental-refresh-policy) below for the most recent such
+  verification.
 - **Market-data transformation** (`backend/app/market_data/daily_bar.py`):
   `transform_daily_bar` converts one provider bar into a validated,
   database-ready `ValidatedDailyBar` — correct `Decimal` precision,
@@ -257,7 +264,8 @@ As real functionality is added, backend code is organized into layers
   (`backend/app/repositories/watchlist_repository.py`) listed above.
 - **`providers/`** — external API integration (Alpaca), isolated
   behind an interface so it can be mocked in tests. *Implemented:*
-  `AlpacaBarsClient`. Not yet exercised against the real Alpaca API.
+  `AlpacaBarsClient`. Manually exercised against the real Alpaca API
+  via the CLI (not yet reachable through any route).
 - **`market_data/`** — provider-independent validation and
   transformation. *Implemented:* `transform_daily_bar`.
 
@@ -274,8 +282,11 @@ A historical price request flows as:
    `backend/scripts/market_data_cli.py`.*
 3. For missing data, the service calls the Alpaca provider client,
    normalizes the response, and persists it via the repository.
-   *Implemented and tested end to end — not yet exercised against the
-   real Alpaca API.*
+   *Implemented, tested end to end, and manually exercised against the
+   real Alpaca API (via `ingest-history`, `backfill_runner.py`, and
+   `refresh-all` — see [Incremental Refresh
+   Policy](#incremental-refresh-policy) below for the most recent such
+   verification).*
 4. The response is returned to the frontend as validated JSON. *Not
    yet built.*
 
@@ -285,8 +296,197 @@ for re-ingestion were resolved in
 [ADR 002](decisions/002-market-data-schema.md) and are implemented as
 designed. What remains unimplemented is exposing this flow through a
 REST route and the frontend — the ingestion logic itself (steps 2–3)
-is implemented, tested, and reachable today only through the CLI, not
-through any running server process.
+is implemented, tested, manually verified against the real provider,
+and reachable today only through the CLI, not through any running
+server process.
+
+## Incremental Refresh Policy
+
+`backend/scripts/market_data_cli.py refresh-all` is a manually-triggered
+convenience layer on top of the ingestion stack described above — it
+introduces **no new validation, provider-integration, or persistence
+logic**. The execution flow is:
+
+```
+security_repository.list_securities
+  → daily_price_bar_repository.get_latest_session_date  (per security)
+  → app.services.refresh_policy.compute_refresh_range    (pure)
+  → market_data_cli's own plan (printed; no side effects yet)
+  → AlpacaBarsClient / ingestion_service.ingest_daily_bars  (unchanged)
+  → daily_price_bar_repository.upsert_daily_price_bar      (unchanged)
+  → existing read-only /api/v1/securities/{symbol}/daily-bars route
+```
+
+**Planning and execution are fully separated.** The entire per-security
+plan — every `compute_refresh_range` decision — is built before any
+Alpaca request or database write happens, for every mode including
+`--plan-only`. `--dry-run`/`--execute` then act on that already-built
+plan; they never recompute it mid-run.
+
+**One database preflight before any access, including `--plan-only`.**
+The same `run_database_preflight()`/host-port-database-name safety
+check `register-security`/`ingest-history` already use runs
+unconditionally first — a read-only plan still reads the real target
+database, so the safeguard applies regardless of mode.
+
+**One consistent New York date per run.** `resolve_new_york_today()`
+is called exactly once per invocation and the same resulting date is
+passed into every security's `compute_refresh_range` call — no
+security is evaluated against a slightly different "today" than
+another, even across a long symbol list.
+
+### Range policy (`app/services/refresh_policy.py`)
+
+Pure, no I/O, no system-clock access — `today` is always supplied by
+the caller:
+
+- **End date is always yesterday** in America/New_York — never today
+  (whose session may still be in progress with no trading calendar to
+  consult) and never a future date.
+- **Seven-calendar-day inclusive overlap**, anchored on the latest
+  already-stored `session_date`: the computed start reaches 6 days
+  before that date, so the returned range always re-requests that
+  latest date plus the 6 days before it, alongside anything genuinely
+  new through yesterday. This is a **chosen trade-off, not a
+  guaranteed provider-correction window** — it gives a same-week
+  revision a chance to be reprocessed (the existing idempotent upsert
+  makes re-requesting already-stored days a safe no-op), but a
+  correction issued further back than 7 days is not caught by this
+  policy at all.
+- **Thirty-day initial lookback** when a security has no stored
+  history yet — a fixed, bounded window ending yesterday. A longer
+  initial history remains `backfill_runner.py`'s job, not this
+  policy's; `refresh-all` never attempts to substitute for a real
+  backfill.
+- **Ninety-day maximum inclusive request**, matching
+  `market_data_cli.py`'s own existing `_MAX_RANGE_DAYS`/
+  `backfill_runner.py`'s `MAX_CHUNK_DAYS` single-call cap. If the full
+  proposed window (overlap included) would exceed it, the policy
+  returns `BackfillRequired` — naming the earliest missing date and
+  pointing at `backfill_runner.py` — rather than silently requesting a
+  truncated range that could be mistaken for a complete catch-up.
+- **`InconsistentLatestDate`** when the latest stored date is not
+  strictly before the computed safe end date (i.e. the database
+  already claims an observation for today or a future date) — surfaced
+  as a distinct, explicit outcome rather than silently clamped.
+- **A latest stored date is never treated as proof of historical
+  continuity.** `get_latest_session_date` (and this policy built on
+  top of it) only establishes that one bar exists on that date —
+  nothing about every date before or after it. Neither this policy nor
+  the CLI synthesizes a missing weekend or holiday session; a calendar
+  date with no returned bar is simply absent, exactly as the existing
+  ingestion path already treats it.
+- Raw, unadjusted Alpaca IEX daily prices remain the existing data
+  contract (ADR 002) — `refresh-all` requests and stores data through
+  the exact same `ingest_daily_bars` path, with no change to that
+  contract.
+
+### Execution (`market_data_cli.py`)
+
+- **Sequential, one security at a time** — no concurrency, no new
+  worker pool.
+- **One transaction/session boundary per security.** A failure for one
+  security rolls back only that security's own transaction; every
+  other independent security is still attempted, and a security that
+  already succeeded and committed stays committed even if a later one
+  fails.
+- **`--dry-run` rolls back every security's writes** — the same
+  real-request-then-rollback behavior `ingest-history --dry-run`
+  already uses, applied per security.
+- Reuses the existing `UNIQUE(security_id, session_date)` constraint
+  and the existing `ON CONFLICT ... WHERE IS DISTINCT FROM` upsert
+  unchanged — a provider correction within the overlap window updates
+  the existing row; an identical re-fetch is a true no-op.
+- **Operational reporting**: a printed plan (one line per security —
+  its computed range, or its `BackfillRequired`/`InconsistentLatestDate`
+  reason), a per-security result line reusing the existing
+  `format_result` (`bars_fetched`/`bars_written`/`bars_unchanged` —
+  `IngestionResult`'s own existing counters, never a fabricated
+  inserted-vs-updated split), and a final summary with an explicit exit
+  status: zero only if every selected security completed its
+  applicable work with no backfill-required, inconsistent-date, or
+  execution-failure condition.
+
+### What this feature deliberately does not add
+
+- **No new backend route or database migration** — `refresh-all`
+  reads and writes through the exact same repository functions the
+  existing CLI and tests already use.
+- **No new dependency, background worker, or scheduler** — see
+  [Operational Scheduling](#operational-scheduling-not-installed)
+  below; nothing in this repository invokes `refresh-all`
+  automatically today.
+- **No frontend change** — the existing `GET
+  /api/v1/securities/{symbol}/daily-bars` route and every frontend
+  consumer of it are completely unaware of how or when their
+  underlying rows were last refreshed.
+- **No GitHub Actions involvement.** CI only ever runs against its own
+  ephemeral, migrated-from-empty `marketpulse_ci`/test database inside
+  the runner (see Testing Strategy, below) — GitHub Actions has no
+  network path to a developer's own `127.0.0.1`-bound local PostgreSQL
+  instance, and nothing in this design assumes otherwise.
+
+See [ADR 007](decisions/007-incremental-market-data-refresh-policy.md)
+for the decision record behind this policy, including the
+alternatives considered and the trade-offs accepted.
+
+### Operational Scheduling (not installed)
+
+`refresh-all` is a manually-invoked CLI command today — **no scheduler
+of any kind is installed, activated, or configured in this
+repository**, and nothing here runs it automatically. An operator who
+has already verified `--plan-only`/`--dry-run` output by hand could
+choose to automate periodic invocation themselves, for example with
+`launchd` on macOS. The sketch below is illustrative only — **not
+installed, not activated** — and is shown to document what a real
+schedule would need to account for, not as a working file to copy in
+as-is:
+
+```xml
+<!-- Illustrative only -- NOT installed or loaded by this repository.
+     A real plist would need its own absolute paths, its own working
+     directory, and a decision about whether --dry-run or --execute
+     is appropriate for an unattended run (manual review first is
+     strongly preferred; see the README's recommended workflow). -->
+<plist version="1.0">
+  <dict>
+    <key>Label</key><string>com.example.marketpulse.refresh-all</string>
+    <key>WorkingDirectory</key><string>/path/to/marketpulse/backend</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/path/to/marketpulse/backend/.venv/bin/python</string>
+      <string>-m</string><string>scripts.market_data_cli</string>
+      <string>refresh-all</string><string>--execute</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
+    <key>StandardOutPath</key><string>/path/to/refresh-all.log</string>
+    <key>StandardErrorPath</key><string>/path/to/refresh-all.log</string>
+  </dict>
+</plist>
+```
+
+A real schedule would need to account for, at minimum:
+
+- **Working directory** — the command must run from `backend/` (or an
+  equivalent `PYTHONPATH`/`cwd` setup) for `python -m scripts...` to
+  resolve.
+- **Virtual environment** — the scheduler must invoke the project's
+  own `.venv` interpreter, not a bare system `python`.
+- **Local PostgreSQL availability** — `launchd` has no awareness of
+  whether the `docker compose`-managed PostgreSQL container is
+  running; an unreachable database should fail loudly (the existing
+  `_DATABASE_UNREACHABLE_MESSAGE` path), not silently.
+- **Environment/credential loading** — `.env` is read relative to the
+  repository root (`app/config.py`); a scheduler's own minimal
+  environment may not match an interactive shell's.
+- **Logging and nonzero exit status** — `refresh-all`'s own exit code
+  (see Execution, above) is meaningful; a schedule should actually
+  capture and alert on it, not just redirect output to a file nobody
+  reads.
+- **The Mac must be awake** — a plain `launchd` `StartCalendarInterval`
+  does not wake a sleeping machine; a missed run is simply skipped,
+  not queued or retried.
 
 ## Comparison Data Flow
 
@@ -1153,20 +1353,73 @@ user-triggered write.
 
 ## Testing Strategy
 
-- **Backend:** pytest. Route-level tests via FastAPI's `TestClient`
-  cover `/health`, the read-only `/api/v1/securities` routes, and all
-  seven `/api/v1/watchlists` routes — including status codes,
-  validation, nested-response serialization, N+1-query avoidance, and
-  the watchlist write routes' commit/rollback and constraint-conflict
-  behavior specifically. PostgreSQL integration tests (`backend/tests/`)
-  run against a real, dedicated test database and verify two things:
-  that the database's own constraints (uniqueness, foreign keys, OHLCV
-  `CHECK` constraints) are actually enforced, not just declared in the
-  ORM; and that each repository function — including the watchlist
+- **Backend:** pytest — **570 passing tests in total.** Route-level
+  tests via FastAPI's `TestClient` cover `/health`, the read-only
+  `/api/v1/securities` routes, and all seven `/api/v1/watchlists`
+  routes — including status codes, validation, nested-response
+  serialization, N+1-query avoidance, and the watchlist write routes'
+  commit/rollback and constraint-conflict behavior specifically.
+  PostgreSQL integration tests (`backend/tests/`) run against a real,
+  dedicated test database and verify two things: that the database's
+  own constraints (uniqueness, foreign keys, OHLCV `CHECK`
+  constraints) are actually enforced, not just declared in the ORM;
+  and that each repository function — including the watchlist
   repository — behaves correctly against real PostgreSQL. A
   transactional test fixture opens one connection and one outer
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
+
+  The incremental refresh feature (see [Incremental Refresh
+  Policy](#incremental-refresh-policy) above) is covered at every
+  layer, bringing the suite from 498 to 570: pure, deterministic
+  date-boundary tests for `compute_refresh_range`
+  (`backend/tests/test_refresh_policy.py`, 28 tests) — no history, an
+  exact overlap/lookback/cap boundary in both directions, leap-year
+  and year-rollover dates, weekend/holiday-like dates deliberately
+  *not* special-cased, a future-dated or today-dated latest observation,
+  and a `date.min`-adjacent edge case, with no system-clock access
+  anywhere, confirmed by source inspection since `datetime.date` is an
+  immutable type that cannot be monkeypatched directly; a PostgreSQL
+  integration test for `get_latest_session_date`
+  (`backend/tests/test_daily_price_bar_repository.py`, 7 tests) — no
+  bars, one bar, several bars with insertion-order independence, and
+  cross-security isolation; and CLI-level tests for `refresh-all`
+  (`backend/tests/test_market_data_cli.py`, 37 tests) — all three
+  modes, missing/conflicting mode rejection, repeated/unknown
+  `--symbol` handling, active/inactive default exclusion and
+  `--include-inactive`, empty-registry/no-refreshable-plan reporting,
+  deterministic symbol ordering, New York midnight/DST clock
+  resolution via an injectable `now` callable, `BackfillRequired`/
+  `InconsistentLatestDate` handling and exit codes, per-security
+  transaction isolation on a simulated partial failure, idempotent
+  repeat execution, and no-credential-leakage on a failure path — all
+  against a real, isolated PostgreSQL test database with a fake
+  provider client, never a live Alpaca request.
+
+  **Manual, real-provider verification** (not an automated or
+  CI-reproducible test — it required this project's own local
+  PostgreSQL instance and its own real Alpaca credentials) confirmed
+  `refresh-all` end to end on 2026-12-30: a `--plan-only` pass changed
+  nothing, confirmed by an exact SHA-256 content digest of every
+  `daily_price_bars` row before and after; two real `--dry-run` passes
+  against the live Alpaca API (one security, then all five) made real
+  provider requests and real SQL statements while leaving the
+  database digest-identical before and after; a real `--execute` for
+  one security, then a separate real `--execute` for the remaining
+  four, each inserted exactly 10 new daily bars per security with zero
+  existing rows changed (every new row's `created_at` equals its
+  `updated_at`; every previously-stored row kept its own original
+  timestamp) and zero duplicate `(security_id, session_date)` rows,
+  taking the database from 1,255 to 1,305 total bars (261 per
+  security, latest session date 2026-12-29 for all five); a repeated
+  `--dry-run` immediately after each `--execute` reported zero further
+  writes, with the database digest again confirmed unchanged; and the
+  existing `GET /api/v1/securities/{symbol}/daily-bars` route was
+  confirmed to serve the newly persisted rows immediately. This
+  verification did **not** check coverage against an official
+  exchange trading calendar — only that returned/stored dates were
+  internally consistent with each other and with ordinary weekend/
+  holiday gaps.
 - **Frontend:** Vitest + React Testing Library, testing component
   output against props rather than implementation details — 716
   passing tests in total. The Watchlists feature is covered at every

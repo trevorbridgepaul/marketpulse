@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models import DailyPriceBar, Security
 from app.repositories.daily_price_bar_repository import (
     get_daily_price_bars,
+    get_latest_session_date,
     upsert_daily_price_bar,
 )
 
@@ -157,6 +158,98 @@ def test_get_daily_price_bars_supports_single_day_range(db_session) -> None:
 
     assert len(results) == 1
     assert results[0].session_date == target_date
+
+
+# --- get_latest_session_date ---
+
+
+def test_get_latest_session_date_returns_none_for_a_security_with_no_bars(db_session) -> None:
+    security = _make_security("AAA")
+    db_session.add(security)
+    db_session.flush()
+
+    assert get_latest_session_date(db_session, security.id) is None
+
+
+def test_get_latest_session_date_returns_the_single_bars_date(db_session) -> None:
+    security = _make_security("AAA")
+    db_session.add(security)
+    db_session.flush()
+
+    only_date = date(2026, 1, 5)
+    db_session.add(_make_bar(security.id, only_date))
+    db_session.flush()
+
+    assert get_latest_session_date(db_session, security.id) == only_date
+
+
+def test_get_latest_session_date_returns_the_maximum_of_several_bars(db_session) -> None:
+    security = _make_security("AAA")
+    db_session.add(security)
+    db_session.flush()
+
+    for session_date in (date(2026, 1, 5), date(2026, 1, 20), date(2026, 1, 12)):
+        db_session.add(_make_bar(security.id, session_date))
+    db_session.flush()
+
+    assert get_latest_session_date(db_session, security.id) == date(2026, 1, 20)
+
+
+def test_get_latest_session_date_is_independent_of_insertion_order(db_session) -> None:
+    security = _make_security("AAA")
+    db_session.add(security)
+    db_session.flush()
+
+    latest = date(2026, 1, 20)
+    # The latest date is inserted first, not last -- the result must come
+    # from MAX(session_date), never "whichever row was written last" or
+    # "whichever row has the highest id".
+    db_session.add(_make_bar(security.id, latest))
+    db_session.add(_make_bar(security.id, date(2026, 1, 3)))
+    db_session.add(_make_bar(security.id, date(2026, 1, 11)))
+    db_session.flush()
+
+    assert get_latest_session_date(db_session, security.id) == latest
+
+
+def test_get_latest_session_date_does_not_cross_contaminate_between_securities(db_session) -> None:
+    security_a = _make_security("AAA")
+    security_b = _make_security("BBB")
+    db_session.add_all([security_a, security_b])
+    db_session.flush()
+
+    db_session.add(_make_bar(security_a.id, date(2026, 1, 5)))
+    db_session.add(_make_bar(security_b.id, date(2026, 2, 28)))
+    db_session.flush()
+
+    assert get_latest_session_date(db_session, security_a.id) == date(2026, 1, 5)
+    assert get_latest_session_date(db_session, security_b.id) == date(2026, 2, 28)
+
+
+def test_get_latest_session_date_for_an_unregistered_security_id_returns_none(db_session) -> None:
+    # No Security row at all for this id -- the query still just matches
+    # zero daily_price_bars rows, the same outcome as a registered
+    # security with no bars yet. No foreign-key lookup is performed by
+    # this function itself.
+    assert get_latest_session_date(db_session, 999_999) is None
+
+
+def test_get_latest_session_date_performs_no_write(db_session) -> None:
+    security = _make_security("AAA")
+    db_session.add(security)
+    db_session.flush()
+
+    db_session.add(_make_bar(security.id, date(2026, 1, 5)))
+    db_session.flush()
+
+    get_latest_session_date(db_session, security.id)
+
+    # Nothing about the call itself should mark the session dirty or
+    # require flushing -- confirmed by checking SQLAlchemy's own pending
+    # state rather than re-reading the row back (which would pass even
+    # if the call had incorrectly queued a write).
+    assert not db_session.dirty
+    assert not db_session.new
 
 
 # --- upsert_daily_price_bar ---

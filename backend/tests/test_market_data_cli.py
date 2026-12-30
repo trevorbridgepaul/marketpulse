@@ -41,7 +41,7 @@ is a separate claim this suite does not make.
 """
 
 import contextlib
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Self
@@ -52,7 +52,12 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 import scripts.market_data_cli as cli
 from app.market_data.daily_bar import DailyBarValidationError
-from app.providers.alpaca_client import AlpacaDailyBar, AlpacaRequestError
+from app.models import DailyPriceBar, Security
+from app.providers.alpaca_client import (
+    AlpacaAuthenticationError,
+    AlpacaDailyBar,
+    AlpacaRequestError,
+)
 from app.repositories.daily_price_bar_repository import get_daily_price_bars
 from app.services.ingestion_service import IngestionResult
 from scripts.market_data_cli import (
@@ -67,6 +72,7 @@ from scripts.market_data_cli import (
     register_security,
     require_alpaca_credentials,
     resolve_security_id,
+    select_securities_for_refresh,
     verify_database_connection,
 )
 
@@ -110,6 +116,59 @@ class _FakeDailyBarSource:
         if self._error is not None:
             raise self._error
         return self._bars
+
+
+class _FakeMultiSymbolDailyBarSource:
+    """Like _FakeDailyBarSource above, but keyed per symbol -- refresh-all
+    calls get_daily_bars for more than one symbol within a single run, so
+    a fake that returns the same bars/error regardless of symbol (as
+    _FakeDailyBarSource deliberately does, for its own single-symbol
+    tests) can't model different securities getting different
+    responses."""
+
+    def __init__(
+        self,
+        *,
+        bars_by_symbol: dict[str, list[AlpacaDailyBar]] | None = None,
+        errors_by_symbol: dict[str, Exception] | None = None,
+    ) -> None:
+        self._bars_by_symbol = bars_by_symbol or {}
+        self._errors_by_symbol = errors_by_symbol or {}
+        self.closed = False
+        self.requested_symbols: list[str] = []
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.closed = True
+
+    def get_daily_bars(self, symbol: str, start: date, end: date) -> list[AlpacaDailyBar]:
+        self.requested_symbols.append(symbol)
+        if symbol in self._errors_by_symbol:
+            raise self._errors_by_symbol[symbol]
+        return self._bars_by_symbol.get(symbol, [])
+
+
+def _seed_latest_bar(db_session, security_id: int, session_date: date) -> None:
+    """Inserts one bar directly via the ORM, bypassing upsert_daily_price_
+    bar entirely -- these tests only need a security to already have a
+    known latest stored session_date, not to exercise the upsert path
+    itself (already covered by test_daily_price_bar_repository.py)."""
+    db_session.add(
+        DailyPriceBar(
+            security_id=security_id,
+            session_date=session_date,
+            open=Decimal(100),
+            high=Decimal(105),
+            low=Decimal(99),
+            close=Decimal(102),
+            volume=1_000_000,
+            data_provider="alpaca",
+            feed="iex",
+        )
+    )
+    db_session.flush()
 
 
 # --- argument parsing and date validation ---
@@ -958,3 +1017,640 @@ def test_existing_value_error_preflight_failure_message_still_reported_verbatim(
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "Refusing to proceed: simulated unsafe database target" in captured.err
+
+
+# --- refresh-all ---
+
+# January, not June: `_alpaca_bar`'s fixed 05:00 UTC timestamp only lands
+# exactly on New York midnight during EST (UTC-5) -- during EDT (UTC-4,
+# roughly March-November) it would land at 01:00 local time instead,
+# which transform_daily_bar correctly rejects as not a daily-bar-shaped
+# timestamp. Picking a plain winter date here sidesteps that entirely,
+# consistent with every other existing _alpaca_bar(date(2026, 1, ...))
+# call elsewhere in this file.
+_REFRESH_TODAY = date(2026, 1, 20)
+_REFRESH_YESTERDAY = _REFRESH_TODAY - timedelta(days=1)
+
+
+def _patch_refresh_today(monkeypatch, today: date = _REFRESH_TODAY) -> None:
+    monkeypatch.setattr(cli, "resolve_new_york_today", lambda: today)
+
+
+def _run_refresh_all(argv: list[str]) -> int:
+    args = cli.build_parser().parse_args(["refresh-all", *argv])
+    return cli.run_refresh_all(args)
+
+
+# --- resolve_new_york_today: pure clock-resolution behavior ---
+
+
+def test_resolve_new_york_today_never_reads_the_real_clock_by_default_signature() -> None:
+    # The injectable `now` parameter is what makes the rest of these
+    # clock tests possible -- confirmed here only by signature/behavior,
+    # not by patching datetime.now (an immutable C type that cannot be
+    # monkeypatched directly).
+    fixed = datetime(2026, 6, 18, 12, 0, 0, tzinfo=UTC)
+    assert cli.resolve_new_york_today(now=lambda: fixed) == date(2026, 6, 18)
+
+
+def test_resolve_new_york_today_converts_across_the_new_york_midnight_boundary() -> None:
+    # 03:30 UTC is still 23:30 the *previous* day in New York (UTC-4 in
+    # June, during EDT) -- a naive ".date()" on the raw UTC instant would
+    # incorrectly report the next calendar day.
+    just_after_utc_midnight = datetime(2026, 6, 18, 3, 30, 0, tzinfo=UTC)
+    assert cli.resolve_new_york_today(now=lambda: just_after_utc_midnight) == date(2026, 6, 17)
+
+
+def test_resolve_new_york_today_handles_a_dst_transition_date_correctly() -> None:
+    # 2026-03-08 is the US spring-forward DST transition date; a fixed
+    # instant comfortably after the transition must still resolve to the
+    # correct New York calendar date, not drift by the DST offset change.
+    after_transition = datetime(2026, 3, 8, 18, 0, 0, tzinfo=UTC)
+    assert cli.resolve_new_york_today(now=lambda: after_transition) == date(2026, 3, 8)
+
+
+def test_resolve_new_york_today_default_now_is_actually_utc_aware() -> None:
+    # Confirms the default `now` callable itself produces a tz-aware UTC
+    # datetime (required for .astimezone(NEW_YORK) to behave correctly) --
+    # without ever asserting on its specific value, which would make this
+    # test depend on the real current date.
+    result = cli._utc_now()
+    assert result.tzinfo is not None
+
+
+# --- select_securities_for_refresh: pure selection logic ---
+
+
+def _security(symbol: str, *, is_active: bool = True) -> Security:
+    return Security(symbol=symbol, name=f"{symbol} Inc.", exchange="TEST", is_active=is_active)
+
+
+def test_select_securities_defaults_to_every_active_security_sorted_by_symbol() -> None:
+    securities = [_security("ZZZZ"), _security("AAPL"), _security("MSFT")]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=None, include_inactive=False
+    )
+
+    assert [s.symbol for s in selection.eligible] == ["AAPL", "MSFT", "ZZZZ"]
+    assert selection.excluded_inactive_symbols == []
+
+
+def test_select_securities_excludes_inactive_by_default() -> None:
+    securities = [_security("AAPL"), _security("MSFT", is_active=False)]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=None, include_inactive=False
+    )
+
+    assert [s.symbol for s in selection.eligible] == ["AAPL"]
+    assert selection.excluded_inactive_symbols == ["MSFT"]
+
+
+def test_select_securities_include_inactive_overrides_the_default() -> None:
+    securities = [_security("AAPL"), _security("MSFT", is_active=False)]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=None, include_inactive=True
+    )
+
+    assert {s.symbol for s in selection.eligible} == {"AAPL", "MSFT"}
+    assert selection.excluded_inactive_symbols == []
+
+
+def test_select_securities_requested_subset_is_resolved_and_sorted() -> None:
+    securities = [_security("AAPL"), _security("MSFT"), _security("ZZZZ")]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=["ZZZZ", "AAPL"], include_inactive=False
+    )
+
+    assert [s.symbol for s in selection.eligible] == ["AAPL", "ZZZZ"]
+
+
+def test_select_securities_unknown_requested_symbol_raises_naming_it() -> None:
+    securities = [_security("AAPL")]
+
+    with pytest.raises(ValueError, match="ZZZZ"):
+        select_securities_for_refresh(
+            securities, requested_symbols=["AAPL", "ZZZZ"], include_inactive=False
+        )
+
+
+def test_select_securities_every_unknown_symbol_is_named_at_once() -> None:
+    securities: list[Security] = []
+
+    with pytest.raises(ValueError) as excinfo:
+        select_securities_for_refresh(
+            securities, requested_symbols=["ZZZZ", "QQQQ"], include_inactive=False
+        )
+
+    assert "ZZZZ" in str(excinfo.value)
+    assert "QQQQ" in str(excinfo.value)
+
+
+def test_select_securities_explicitly_requested_inactive_symbol_is_excluded_not_unknown() -> None:
+    securities = [_security("AAPL"), _security("MSFT", is_active=False)]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=["AAPL", "MSFT"], include_inactive=False
+    )
+
+    assert [s.symbol for s in selection.eligible] == ["AAPL"]
+    assert selection.excluded_inactive_symbols == ["MSFT"]
+
+
+def test_select_securities_explicit_inactive_symbol_with_include_inactive_is_eligible() -> None:
+    securities = [_security("MSFT", is_active=False)]
+
+    selection = select_securities_for_refresh(
+        securities, requested_symbols=["MSFT"], include_inactive=True
+    )
+
+    assert [s.symbol for s in selection.eligible] == ["MSFT"]
+    assert selection.excluded_inactive_symbols == []
+
+
+def test_select_securities_empty_registry_returns_empty_selection() -> None:
+    selection = select_securities_for_refresh([], requested_symbols=None, include_inactive=False)
+
+    assert selection.eligible == []
+    assert selection.excluded_inactive_symbols == []
+
+
+# --- refresh-all: argument parsing / mode contract ---
+
+
+def test_refresh_all_requires_exactly_one_mode() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["refresh-all"])
+
+
+def test_refresh_all_rejects_conflicting_modes() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["refresh-all", "--plan-only", "--dry-run"])
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["refresh-all", "--dry-run", "--execute"])
+
+
+def test_refresh_all_parses_repeated_symbol_and_include_inactive() -> None:
+    args = build_parser().parse_args(
+        ["refresh-all", "--plan-only", "--symbol", "AAPL", "--symbol", "MSFT", "--include-inactive"]
+    )
+
+    assert args.symbol == ["AAPL", "MSFT"]
+    assert args.include_inactive is True
+
+
+# --- refresh-all: plan-only mode ---
+
+
+def test_refresh_all_plan_only_runs_preflight(monkeypatch, capsys) -> None:
+    def _unsafe_preflight():
+        raise ValueError("simulated unsafe database target")
+
+    monkeypatch.setattr(cli, "run_database_preflight", _unsafe_preflight)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Refusing to proceed: simulated unsafe database target" in captured.err
+
+
+def test_refresh_all_plan_only_makes_no_provider_call_and_needs_no_credentials(
+    monkeypatch, db_session, capsys
+) -> None:
+    aapl, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError("AlpacaBarsClient must not be constructed in --plan-only mode")
+
+    settings_without_credentials = SimpleNamespace(
+        postgres_host="localhost",
+        postgres_port=5432,
+        postgres_db="marketpulse",
+        alpaca_api_key_id=None,
+        alpaca_api_secret_key=None,
+        alpaca_base_url="https://example.invalid",
+    )
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", lambda: settings_without_credentials)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "PLAN-ONLY" in captured.out
+    assert "AAPL: refresh" in captured.out
+    assert get_daily_price_bars(db_session, aapl.id, date(2000, 1, 1), date(2100, 1, 1)) == []
+
+
+def test_refresh_all_plan_only_reports_backfill_and_inconsistent_with_nonzero_exit(
+    monkeypatch, db_session, capsys
+) -> None:
+    old = register_security(db_session, symbol="OLD", name="Old Inc.", exchange="NASDAQ")[0]
+    weird = register_security(db_session, symbol="WEIRD", name="Weird Inc.", exchange="NASDAQ")[0]
+    _seed_latest_bar(db_session, old.id, _REFRESH_TODAY - timedelta(days=1000))
+    _seed_latest_bar(db_session, weird.id, _REFRESH_TODAY + timedelta(days=5))
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "OLD: BACKFILL REQUIRED" in captured.out
+    assert "WEIRD: INCONSISTENT DATE STATE" in captured.out
+    assert "Backfill required:      1" in captured.out
+    assert "Inconsistent date:      1" in captured.out
+
+
+def test_refresh_all_plan_only_empty_registry_is_reported_and_exits_zero(
+    monkeypatch, db_session, capsys
+) -> None:
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "No eligible securities to refresh out of 0 registered." in captured.out
+
+
+def test_refresh_all_plan_only_unknown_symbol_is_refused(monkeypatch, db_session, capsys) -> None:
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only", "--symbol", "ZZZZ"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Unknown symbol(s)" in captured.err
+    assert "ZZZZ" in captured.err
+
+
+def test_refresh_all_plan_only_deterministic_symbol_ordering(monkeypatch, db_session, capsys) -> None:
+    register_security(db_session, symbol="ZZZZ", name="Zzzz Inc.", exchange="NASDAQ")
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    plan_lines = [line for line in captured.out.splitlines() if ": refresh" in line]
+    assert [line.strip().split(":")[0] for line in plan_lines] == ["AAPL", "MSFT", "ZZZZ"]
+
+
+def test_refresh_all_plan_only_inactive_security_excluded_and_reported(
+    monkeypatch, db_session, capsys
+) -> None:
+    security, _ = register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+    security.is_active = False
+    db_session.flush()
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "Excluded (inactive" in captured.out
+    assert "MSFT" in captured.out
+    assert "MSFT: refresh" not in captured.out
+
+
+def test_refresh_all_plan_only_explicit_inactive_symbol_excluded_not_unknown(
+    monkeypatch, db_session, capsys
+) -> None:
+    security, _ = register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+    security.is_active = False
+    db_session.flush()
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only", "--symbol", "MSFT"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "Unknown symbol" not in captured.err
+    assert "Excluded (inactive" in captured.out
+    assert "MSFT" in captured.out
+
+
+def test_refresh_all_plan_only_include_inactive_includes_it_in_the_plan(
+    monkeypatch, db_session, capsys
+) -> None:
+    security, _ = register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+    security.is_active = False
+    db_session.flush()
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only", "--include-inactive"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "MSFT: refresh" in captured.out
+
+
+def test_refresh_all_plan_only_no_history_uses_initial_lookback(
+    monkeypatch, db_session, capsys
+) -> None:
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    expected_start = _REFRESH_YESTERDAY - timedelta(days=29)
+    assert f"AAPL: refresh {expected_start} to {_REFRESH_YESTERDAY}" in captured.out
+
+
+def test_refresh_all_plan_only_recent_observation_uses_overlap_window(
+    monkeypatch, db_session, capsys
+) -> None:
+    security, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    latest = _REFRESH_TODAY - timedelta(days=4)
+    _seed_latest_bar(db_session, security.id, latest)
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    expected_start = latest - timedelta(days=6)
+    assert f"AAPL: refresh {expected_start} to {_REFRESH_YESTERDAY}" in captured.out
+
+
+def test_refresh_all_plan_only_database_unreachable_during_planning_read(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+
+    def _unreachable_session_scope():
+        raise _simulated_connection_failure()
+
+    monkeypatch.setattr(cli, "session_scope", _unreachable_session_scope)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--plan-only"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    assert "simulated: could not connect" not in captured.err
+
+
+# --- refresh-all: dry-run and execute modes ---
+
+
+def test_refresh_all_dry_run_rolls_back_every_security(monkeypatch, db_session, capsys) -> None:
+    aapl, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    msft, _ = register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        bars_by_symbol={
+            "AAPL": [_alpaca_bar(_REFRESH_YESTERDAY)],
+            "MSFT": [_alpaca_bar(_REFRESH_YESTERDAY)],
+        }
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--dry-run"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "DRY-RUN" in captured.out
+    assert "DRY RUN" in captured.out
+    assert fake_client.closed is True
+    assert get_daily_price_bars(db_session, aapl.id, date(2000, 1, 1), date(2100, 1, 1)) == []
+    assert get_daily_price_bars(db_session, msft.id, date(2000, 1, 1), date(2100, 1, 1)) == []
+
+
+def test_refresh_all_execute_commits_real_fake_provider_data(monkeypatch, db_session, capsys) -> None:
+    aapl, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        bars_by_symbol={"AAPL": [_alpaca_bar(_REFRESH_YESTERDAY)]}
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "EXECUTE" in captured.out
+    assert "Ingestion complete and committed." in captured.out
+    assert "Refreshed successfully: 1" in captured.out
+    persisted = get_daily_price_bars(db_session, aapl.id, date(2000, 1, 1), date(2100, 1, 1))
+    assert len(persisted) == 1
+
+
+def test_refresh_all_execute_repeated_run_reports_unchanged_bars(
+    monkeypatch, db_session, capsys
+) -> None:
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        bars_by_symbol={"AAPL": [_alpaca_bar(_REFRESH_YESTERDAY)]}
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    first_exit = _run_refresh_all(["--execute"])
+    capsys.readouterr()
+    second_exit = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert first_exit == 0
+    assert second_exit == 0
+    assert "bars unchanged: 1" in captured.out
+
+
+def test_refresh_all_execute_partial_success_continues_past_a_failing_security(
+    monkeypatch, db_session, capsys
+) -> None:
+    aapl, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    msft, _ = register_security(db_session, symbol="MSFT", name="Microsoft Inc.", exchange="NASDAQ")
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        bars_by_symbol={"AAPL": [_alpaca_bar(_REFRESH_YESTERDAY)]},
+        errors_by_symbol={"MSFT": AlpacaRequestError("simulated failure for MSFT")},
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "MSFT: FAILED" in captured.err
+    assert "simulated failure for MSFT" in captured.err
+    assert "Failed during execution: 1" in captured.out
+    # The independently successful security is still committed...
+    assert len(get_daily_price_bars(db_session, aapl.id, date(2000, 1, 1), date(2100, 1, 1))) == 1
+    # ...while the failing one's transaction left nothing behind.
+    assert get_daily_price_bars(db_session, msft.id, date(2000, 1, 1), date(2100, 1, 1)) == []
+    assert set(fake_client.requested_symbols) == {"AAPL", "MSFT"}
+
+
+def test_refresh_all_execute_skips_backfill_and_inconsistent_entries_entirely(
+    monkeypatch, db_session, capsys
+) -> None:
+    ok, _ = register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+    old, _ = register_security(db_session, symbol="OLD", name="Old Inc.", exchange="NASDAQ")
+    _seed_latest_bar(db_session, old.id, _REFRESH_TODAY - timedelta(days=1000))
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        bars_by_symbol={"AAPL": [_alpaca_bar(_REFRESH_YESTERDAY)]}
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1  # OLD still requires backfill
+    assert fake_client.requested_symbols == ["AAPL"]  # OLD was never fetched at all
+    assert "Backfill required:      1" in captured.out
+    assert len(get_daily_price_bars(db_session, ok.id, date(2000, 1, 1), date(2100, 1, 1))) == 1
+
+
+def test_refresh_all_execute_no_refreshable_plans_skips_credentials_and_client(
+    monkeypatch, db_session, capsys
+) -> None:
+    old, _ = register_security(db_session, symbol="OLD", name="Old Inc.", exchange="NASDAQ")
+    _seed_latest_bar(db_session, old.id, _REFRESH_TODAY - timedelta(days=1000))
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError("AlpacaBarsClient must not be constructed with nothing to refresh")
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "No securities have a refreshable range to execute this run." in captured.out
+
+
+def test_refresh_all_execute_missing_credentials_is_refused_before_any_client(
+    monkeypatch, db_session, capsys
+) -> None:
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError("AlpacaBarsClient must not be constructed without credentials")
+
+    settings_without_credentials = SimpleNamespace(
+        postgres_host="localhost",
+        postgres_port=5432,
+        postgres_db="marketpulse",
+        alpaca_api_key_id=None,
+        alpaca_api_secret_key=None,
+        alpaca_base_url="https://example.invalid",
+    )
+
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", lambda: settings_without_credentials)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Alpaca credentials are not configured" in captured.err
+
+
+def test_refresh_all_execute_database_unreachable_during_preflight(monkeypatch, capsys) -> None:
+    def _unreachable_preflight():
+        raise _simulated_connection_failure()
+
+    def _forbidden_client(**_kwargs):
+        raise AssertionError("AlpacaBarsClient must not be constructed when the database is unreachable")
+
+    monkeypatch.setattr(cli, "run_database_preflight", _unreachable_preflight)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", _forbidden_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "could not reach the database" in captured.err
+    assert "simulated: could not connect" not in captured.err
+
+
+def test_refresh_all_never_leaks_the_alpaca_secret_value(monkeypatch, db_session, capsys) -> None:
+    register_security(db_session, symbol="AAPL", name="Apple Inc.", exchange="NASDAQ")
+
+    fake_client = _FakeMultiSymbolDailyBarSource(
+        errors_by_symbol={"AAPL": AlpacaAuthenticationError("simulated auth rejection")}
+    )
+    monkeypatch.setattr(cli, "run_database_preflight", lambda: None)
+    monkeypatch.setattr(cli, "session_scope", lambda: _session_scope_using(db_session))
+    monkeypatch.setattr(cli, "get_settings", _fake_settings)
+    monkeypatch.setattr(cli, "AlpacaBarsClient", lambda **_kwargs: fake_client)
+    _patch_refresh_today(monkeypatch)
+
+    exit_code = _run_refresh_all(["--execute"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "fake-secret-value" not in captured.out
+    assert "fake-secret-value" not in captured.err
+    assert "fake-key-id" not in captured.out
+    assert "fake-key-id" not in captured.err

@@ -610,11 +610,15 @@ and commit-then-idempotent-rerun both confirmed; a later backfill
 expanded that to 67 AAPL bars (Sep 1–Dec 4, 2026), with a repeat of
 that backfill correctly reporting 0 written / 62 unchanged. A
 subsequent multi-security backfill then superseded both of those —
-see Verified Multi-Security Backfill, below, for the current state
-(251 bars per security across five securities, 1,255 total, spanning
-2025-12-15 through 2026-12-14) and the exact command and verification
-queries. A fresh installation holds none of this until it runs the
-same commands itself.
+see Verified Multi-Security Backfill, below, for that state (251 bars
+per security across five securities, 1,255 total, spanning 2025-12-15
+through 2026-12-14) and the exact command and verification queries. A
+later incremental refresh (see Incremental Refresh, below) then
+superseded that in turn — the actual current state, as of this
+project's own last verified run, is 1,305 bars total (261 per
+security), latest session date 2026-12-29 for all five. A fresh
+installation holds none of this until it runs the same commands
+itself.
 
 ##### Backfilling Multiple Symbols or Longer Ranges
 
@@ -739,6 +743,122 @@ The dashboard (unmodified — no API or frontend changes were needed)
 was manually tested against this full five-security, one-year dataset
 across 12 integration checks (security selection, date-range changes,
 chart rendering, and related flows).
+
+##### Incremental Refresh
+
+`backend/scripts/market_data_cli.py refresh-all` is a convenience
+command on top of everything above: instead of typing an explicit
+`--start`/`--end` for each already-registered security by hand, it
+computes a safe, bounded date range per security from what that
+security already has stored, and reuses the exact same validation,
+Alpaca client, and idempotent-upsert path `ingest-history` already
+uses — **it introduces no new ingestion logic of its own.**
+
+**This is a manually triggered CLI command, not an installed or
+running scheduler.** Nothing in this project currently invokes it
+automatically; see [Local Scheduling](#local-scheduling-optional-and-not-installed)
+below for how an operator could choose to automate it themselves.
+
+Exactly one of three modes must be given — there is no default, and no
+way to accidentally trigger a real write by omission:
+
+```bash
+# 1. Inspect: compute and print the plan only -- no Alpaca call, no write.
+python -m scripts.market_data_cli refresh-all --plan-only
+
+# 2. Validate: a real Alpaca request and real SQL statements, rolled back.
+python -m scripts.market_data_cli refresh-all --dry-run
+
+# 3. Execute: the same real request, with successful writes committed.
+python -m scripts.market_data_cli refresh-all --execute
+```
+
+**Recommended, safe workflow** — in this order, reviewing each step's
+output before moving to the next:
+
+1. Run `--plan-only` and read the printed per-security plan.
+2. Run `--dry-run` and confirm the fetched/written/unchanged counts
+   look reasonable.
+3. Only after reviewing that output, run `--execute`.
+4. Inspect the newly persisted rows — via a direct read-only SQL query
+   or the existing `GET /api/v1/securities/{symbol}/daily-bars` route —
+   to confirm what was actually written.
+
+**`--execute` permanently modifies the configured, approved local
+development database.** There is no separate confirmation prompt
+beyond choosing that flag explicitly; review the `--dry-run` output
+first.
+
+All three modes — including `--plan-only` — run the existing,
+unchanged approved-database preflight (the same host/port/database-name
+safety checks `register-security`/`ingest-history` already enforce)
+before touching anything; a read-only plan still reads the real target
+database, so the same safeguard applies unconditionally. `--plan-only`
+makes no Alpaca call and needs no Alpaca credentials configured at all;
+`--dry-run`/`--execute` do.
+
+Optional flags, composable with any of the three modes:
+
+- `--symbol SYMBOL` (repeatable) — limit to one or more already
+  -registered symbols; omit to consider every eligible registered
+  security. A symbol with no matching registered `Security` at all is
+  an explicit error (`Refusing to proceed: Unknown symbol(s)...`),
+  never a silent omission.
+- `--include-inactive` — also consider securities whose `is_active`
+  flag is false. **Inactive securities are excluded by default.**
+
+Securities are always processed in deterministic, symbol-sorted order,
+each in its own independent transaction — one security failing (a
+provider error, a validation failure, a lost connection) is reported
+and the run continues with every other independent security rather
+than stopping outright; the final exit code is nonzero if anything
+required attention (a failure, a security needing backfill, or an
+inconsistent stored date), even if every other security succeeded.
+
+**A successful `refresh-all` run is not proof that a security's
+historical data is complete.** It only reports what the provider
+returned for the specific range it asked for, reusing the latest
+already-stored date as its anchor — a latest stored date proves only
+that one bar exists on that date, nothing about every date before or
+after it. See [ADR 007](docs/decisions/007-incremental-market-data-refresh-policy.md)
+for the full reasoning behind the exact range this command computes,
+and [Incremental Refresh Policy](docs/architecture.md#incremental-refresh-policy)
+for the architecture.
+
+**Manually verified on this project's own local development
+database** (2026-12-30, America/New_York): starting from the 1,255-bar,
+five-security state described above, a `--plan-only` read-only pass
+was verified against the real database with zero changes (confirmed
+by an exact SHA-256 content digest before and after); two real
+`--dry-run` passes against the live Alpaca API (AAPL alone, then all
+five) were verified to make real provider requests and real SQL
+statements while leaving the database byte-for-byte unchanged (digest
+again confirmed identical before and after); a real `--execute` for
+AAPL, then a separate real `--execute` for the remaining four
+securities, each inserted exactly 10 new daily bars per security with
+zero existing observations changed (confirmed directly: every new
+row's `created_at` equals its `updated_at`, and every previously-stored
+row's own original timestamp was untouched) and zero duplicate
+`(security_id, session_date)` rows; a repeated `--dry-run` immediately
+after each `--execute` reported zero further writes, with the database
+digest again confirmed unchanged. The resulting database holds 1,305
+bars total (261 per security), latest session date **2026-12-29** for
+all five. This was a local, manually performed, real-provider
+verification — not an automated CI test, and not something a fresh
+clone or CI run can reproduce without its own Alpaca credentials and
+its own real provider access.
+
+###### Local Scheduling (optional, and not installed)
+
+`refresh-all` is not currently scheduled to run automatically anywhere
+in this project. An operator could choose to invoke it periodically
+themselves — for example, via `launchd` on macOS — but no such
+schedule is installed, activated, or configured by this repository.
+See [Operational Scheduling](docs/architecture.md#operational-scheduling-not-installed)
+for a concrete, clearly-optional example and the operational details
+(working directory, virtual environment, database availability,
+credential loading, logging, exit status, and the machine needing to
+be awake) a real schedule would need to account for.
 
 ### Frontend (React + Vite)
 
