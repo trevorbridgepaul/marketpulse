@@ -43,7 +43,11 @@ navigation (now Dashboard/Compare/Watchlists), calls the seven
 (`watchlistsApi.ts`) that shares its HTTP/error-handling plumbing
 (`httpClient.ts`) with the market-data client above — see
 [Watchlist Request Flow](#watchlist-request-flow) below for the full
-path. Real-time streaming is still planned.
+path. Selecting a watchlist on that page now also shows a Performance
+Overview, calling the same existing daily-bars route again (one
+request per member, bounded concurrency) with no new backend endpoint
+— see [Watchlist Performance Overview](#watchlist-performance-overview)
+below. Real-time streaming is still planned.
 
 A separate entry point, a local CLI (`backend/scripts/market_data_cli.py`),
 can register securities and run historical ingestion against the local
@@ -795,6 +799,219 @@ Four presentational, controlled components, each used only by
   selected" automatically once that security becomes ineligible (i.e.
   once it is actually added) rather than reset by an effect.
 
+## Watchlist Performance Overview
+
+`WatchlistPerformanceOverview` (`frontend/src/components/WatchlistPerformanceOverview.tsx`)
+renders beneath `WatchlistSecurityList`/`AddSecurityToWatchlist` on
+`WatchlistsPage` whenever a watchlist is selected, keyed by
+`` `performance-${selectedWatchlist.id}` ``. The heading inside it is an
+`<h2>`, not an `<h3>` — confirmed directly in source that
+`WatchlistsPage`, and the rest of this frontend, has no heading element
+at all today, so an `<h3>` here would skip a level with nothing above
+it to anchor to; no other heading structure anywhere in the app changed
+to accommodate this.
+
+### Component boundaries
+
+- `WatchlistsPage`'s own scope is unchanged: it still owns watchlist
+  selection, the watchlist list and securities registry, and every
+  membership-mutation pending/error state. It passes only
+  `selectedWatchlist.securities` into this component as its `members`
+  prop — no performance-specific request, state, or error handling
+  lives on the page itself.
+- `WatchlistPerformanceOverview` owns everything performance-specific:
+  its own date-range draft/applied state (the same
+  `defaultDateRange()`/`DateRangeControls` convention Dashboard/Compare
+  already use), its own fetch via `fetchWatchlistPerformance`, and its
+  own rendering. It knows nothing about watchlist ids, CRUD, or
+  navigation.
+- Keyed by the selected watchlist's own id: switching watchlists
+  unmounts the previous instance — cancelling its in-flight fetch
+  through its own effect cleanup — and mounts a fresh one with its own
+  default date range, the same remount-on-selection convention
+  `WatchlistNameForm`/`WatchlistSecurityList`/`AddSecurityToWatchlist`
+  already use elsewhere on this page.
+- Editing the selected watchlist's own membership (add/remove a
+  security) never changes `selectedWatchlist.id`, so it never remounts
+  this component — only the `members` prop's content changes, which the
+  component's own effect reacts to directly (see Request lifecycle,
+  below), with no page-level involvement.
+
+### Historical-data flow
+
+- Reuses the existing read-only `/api/v1/securities` daily-bars
+  endpoint — the same one Dashboard/Compare already call — through the
+  existing typed `getDailyBars` client. No new backend endpoint exists
+  for this feature.
+- `fetchWatchlistPerformance` (`frontend/src/lib/fetchWatchlistPerformance.ts`)
+  issues one independent historical-bars request per watchlist member
+  symbol, with at most `MAX_CONCURRENT_WATCHLIST_REQUESTS` (4) requests
+  in flight at once via a small worker-pool (`runWithBoundedConcurrency`)
+  — unlike `ComparisonPage`'s own unbounded `Promise.allSettled` batch,
+  which is safe only because Compare caps its own selection at 5
+  securities; watchlists have no such cap, so an unbounded batch here
+  could otherwise fire dozens of concurrent requests for a large
+  watchlist.
+- Every current member is included; the function never truncates a
+  long watchlist.
+- Each worker loop writes its result directly into the output array by
+  index, so the returned array always matches the input symbol order
+  regardless of which request actually settles first — a slower
+  request for an earlier member never shifts a faster later member's
+  result into the wrong position.
+- Each symbol's request failure is independent: it becomes a `'failed'`
+  entry at that symbol's position only, never discarding another
+  member's successful result and never failing the whole batch.
+- No retries, no caching, and no new backend endpoint — a failed
+  request stays failed until the user changes the date range (which
+  triggers a fresh batch) or the watchlist is reselected.
+
+### Request lifecycle
+
+- `deriveMembershipSignature` (sorted, comma-joined member symbols) is
+  the component's own content-based identity for "has the actual
+  membership changed," computed fresh on every render but used only as
+  an effect dependency — never as the order rows are rendered in,
+  which always comes from `members` itself, untouched.
+  `selectedWatchlist.securities`, and therefore the `members` prop, gets
+  a brand-new array/object reference after *any* successful mutation
+  anywhere on `WatchlistsPage` (every mutation handler calls the shared
+  `refreshWatchlists()`, which replaces the entire `watchlists` array —
+  see [Watchlist Request Flow](#watchlist-request-flow) above), even
+  when the selected watchlist's own membership didn't change at all.
+  The fetch effect depends on `membershipSignature` and the applied
+  date range, not on `members`' own reference, so a harmless
+  object-reference replacement from an unrelated page refresh never
+  triggers a redundant refetch.
+- Each fetch owns its own `AbortController`; the effect's cleanup
+  function aborts it and sets a local `active` flag to `false`, so a
+  response for a superseded fetch (new membership, new applied range,
+  or an unmount from switching watchlists) is never applied —  the
+  same stale-response-guard convention `DashboardPage`/`ComparisonPage`
+  already use.
+- A fetched batch is only treated as current (`isBatchCurrent`) when
+  its recorded signature and date range still match the current
+  render's own values; otherwise the UI shows a loading state rather
+  than a stale, no-longer-matching result — a newly applied date range
+  can never briefly show the previous range's results.
+- This effect's own `useEffect` dependency array intentionally omits
+  `symbols` (read fresh from closure when the effect runs) in favor of
+  `membershipSignature` — documented in source with an
+  `eslint-disable-next-line react-hooks/exhaustive-deps` directly above
+  it, not an oversight.
+- Lifecycle is StrictMode-compatible: the effect's cleanup
+  (`active = false; controller.abort()`) correctly tears down a
+  simulated development double-invoke the same way it tears down a real
+  unmount, consistent with every other `AbortController`-based effect
+  in this app.
+
+### Return calculations
+
+- Reuses `computePerformanceMetrics(bars).periodReturnPercent`
+  (`frontend/src/lib/performanceMetrics.ts`) verbatim, via
+  `deriveObservedWindowResult` (`frontend/src/lib/watchlistPerformance.ts`)
+  — the exact same scaled-`bigint` close-to-close calculation already
+  powering the dashboard's performance metrics panel. No new return
+  calculation exists for this feature.
+- Each security's return is computed from its own first and last
+  available observations inside the requested range — never a common
+  multi-security baseline. This is a deliberate departure from
+  `comparisonReturns.ts`'s shared-baseline methodology
+  ([ADR 003](decisions/003-comparison-baseline-methodology.md)), which
+  exists specifically to make *different* securities visually
+  comparable on one chart; a per-watchlist-member summary has no such
+  need, since each member is reported independently.
+- No weighted-portfolio or equal-weight average return across the
+  watchlist's members is computed anywhere — this app has no holdings,
+  position sizes, or weights to compute one meaningfully from.
+- No price is ever synthesized, forward-filled, or interpolated to
+  cover a gap in a member's own data.
+- A member's observed window is never assumed to be a *complete*
+  trading-session history for the requested range — see Observed-window
+  metadata, below.
+
+### Observed-window metadata
+
+`ObservedWindowReturn` (`watchlistPerformance.ts`) carries, alongside
+`returnPercent`:
+
+- `observedStart`/`observedEnd` — the member's own actual first/last
+  observed `session_date` in the response, never the requested start/
+  end date itself.
+- `latestClose` and its own observation date (`observedEnd`) — a
+  historical closing price from already-ingested data, never a live or
+  real-time quote.
+- `startMatchesRequested`/`endMatchesRequested` — whether `observedStart`/
+  `observedEnd` exactly equal the dates this result was requested with.
+
+This is exposed as **plain, factual metadata only**. The backend has no
+exchange trading calendar, no complete-session-coverage metadata, no
+listing-date metadata, and no total-historical-availability boundary —
+confirmed directly by inspecting the daily-bars API and the database
+schema, not assumed. Consequently:
+
+- An exact edge match (`startMatchesRequested && endMatchesRequested`)
+  does **not** prove every trading session in between was actually
+  observed — it is still just an observed fact about the two endpoints,
+  never relabeled "complete coverage."
+- A mismatch never excludes an otherwise valid, computable return from
+  anything — a valid `'observed'` result remains fully eligible for
+  every summary/best/worst calculation below regardless of whether its
+  edges match the request.
+- Calendar holidays, genuinely sparse underlying data, and stale
+  development data (a requested range extending past the last date this
+  installation has actually ingested) can all independently cause
+  `observedEnd` to fall short of the requested end date — this metadata
+  cannot and does not distinguish between those causes from the data
+  alone.
+
+### Aggregation
+
+`summarizeWatchlistPerformance` (`watchlistPerformance.ts`) aggregates
+already-classified, independent per-member results:
+
+- Each member carries one of three statuses — `'observed'` (a
+  computable return existed), `'unavailable'` (no request failure, but
+  fewer than two usable observations or a defensive invalid-price
+  case), or `'failed'` (the request itself failed). `status` is always
+  supplied by the caller (or by `deriveObservedWindowResult`), never
+  inferred inside the summary function itself.
+- Only `'observed'` members contribute to the positive/negative/
+  unchanged counts and to best/worst — a missing or failed result is
+  never counted as a 0% return, and `'unavailable'`/`'failed'` are both
+  folded into one `unavailableCount` from this summary's point of view
+  (a future per-row UI can still tell them apart via each member's own
+  `status`).
+- `returnPercent` is parsed into a scaled `bigint` for every comparison
+  — never compared as a plain decimal string, which would compare
+  incorrectly for values of different magnitude (e.g. `"12.00"` vs
+  `"9.00"`).
+- Best/worst ties keep the *first* member to reach a given extreme
+  value, in the watchlist's own existing member order — a strict `>`/`<`
+  comparison, not `>=`/`<=`.
+
+### UI and accessibility
+
+- Reuses the existing `DateRangeControls` component unchanged — the
+  same 1M/3M/6M/1Y presets and custom Start/End inputs Dashboard/
+  Compare already use — entirely independent state from whichever range
+  is applied on those other pages.
+- Semantic structure: one `<h2>` heading (see above), a `<dl>` for the
+  summary counts/best/worst, and a `<ul>` for the per-member list —
+  plain, pre-existing HTML list/description-list semantics, no custom
+  ARIA widget.
+- Each per-member failure/unavailable case renders one of four distinct,
+  honest messages (no-data, insufficient-observations, invalid-price,
+  request-failed) — never phrased as if a numeric return had been
+  computed.
+- Narrow-screen stacking behavior follows the same existing CSS
+  conventions as the rest of the Watchlists page; no new breakpoint-
+  specific layout code was introduced for this feature.
+- No new dedicated screen-reader (VoiceOver) testing was performed for
+  this feature specifically — it relies on the same native heading/
+  list/button semantics the rest of the app already relies on, not a
+  separate accessibility verification pass.
+
 ## Watchlist API Infrastructure
 
 `frontend/src/api/httpClient.ts` is a shared module used by both
@@ -951,7 +1168,7 @@ user-triggered write.
   transaction per test and always rolls it back at teardown, so no
   test leaves persisted data behind.
 - **Frontend:** Vitest + React Testing Library, testing component
-  output against props rather than implementation details — 623
+  output against props rather than implementation details — 716
   passing tests in total. The Watchlists feature is covered at every
   layer: the typed API client and shared `httpClient.ts` (mocked
   `fetch`, no real network calls), each of the four reusable
@@ -1159,6 +1376,51 @@ user-triggered write.
   directly by query, not assumed), so no naturally-occurring gap
   exists to test it against; it is covered by the automated test noted
   above only.
+
+  The Watchlist Performance Overview feature (see [Watchlist
+  Performance Overview](#watchlist-performance-overview) above) is
+  covered at every layer: pure aggregation/classification tests for
+  `summarizeWatchlistPerformance` and `deriveObservedWindowResult`
+  (`frontend/src/lib/watchlistPerformance.test.ts`, 37 tests) —
+  counting, sign classification, tie-breaking in watchlist order, and
+  every `no-data`/`insufficient-observations`/`invalid-price` edge case;
+  bounded-concurrency fetch tests
+  (`frontend/src/lib/fetchWatchlistPerformance.test.ts`, 22 tests) —
+  concurrency capping, original-order preservation regardless of
+  settlement order, per-symbol failure isolation, symbol deduplication,
+  and batch-level abort; component tests for
+  `WatchlistPerformanceOverview` in isolation
+  (`frontend/src/components/WatchlistPerformanceOverview.test.tsx`, 25
+  tests) — including that an equivalent membership (same symbols, new
+  array reference) does not trigger a redundant refetch; and page-level
+  integration tests added to `WatchlistsPage.test.tsx` (9 tests) —
+  mounting on selection, remounting on switching watchlists, unmounting
+  on deleting the selected watchlist, refetching after an add/remove,
+  **not** refetching for a same-membership mutation that leaves the
+  selected watchlist's own symbols unchanged (distinguishing this
+  page-level "stays mounted across an unrelated refresh" scenario from
+  the component-level equivalent-membership test above), and that the
+  existing Dashboard/Compare handoffs still work with the overview also
+  mounted. These 93 tests bring the frontend suite to **716 passing
+  tests** (up from 623).
+
+  **Manual Chrome verification (not automated) confirmed 25 of 25
+  checks**, in four groups: **Initial rendering and actual market data
+  (7/7)** — no overview without a selected watchlist, the five existing
+  dev securities' own observed returns and dates displayed, and summary
+  counts/best/worst consistent with the per-member rows. **Date-range
+  controls (6/6)** — each preset and valid/invalid custom dates,
+  including insufficient-data scenarios. **Watchlist interactions
+  (6/6)** — selection, add/remove, and rename, plus existing Dashboard/
+  Compare navigation unaffected. **Responsive behavior and errors
+  (6/6)** — 390px and 320px layout, keyboard focus and date-control
+  operation, and rapid interaction without stale results displayed. No
+  console errors or unexpected network failures were reported during
+  this pass. This was a real-browser, user-performed Chrome pass, not
+  automated Playwright testing, dedicated VoiceOver testing,
+  cross-browser testing, verification against live/real-time market
+  data, or coverage checked against a verified exchange trading
+  calendar — none of those were performed or are claimed here.
 - **CI:** the backend job provisions a PostgreSQL service container,
   creates a dedicated test database, applies the Alembic migration to
   it, and runs the full backend test suite against it. The frontend
