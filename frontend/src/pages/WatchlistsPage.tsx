@@ -13,6 +13,7 @@ import WatchlistList from '../components/WatchlistList'
 import WatchlistNameForm from '../components/WatchlistNameForm'
 import WatchlistSecurityList from '../components/WatchlistSecurityList'
 import AddSecurityToWatchlist from '../components/AddSecurityToWatchlist'
+import WatchlistPerformanceOverview from '../components/WatchlistPerformanceOverview'
 import DataStatus from '../components/DataStatus'
 // Reused rather than redeclared -- ComparisonPage.tsx already imports
 // these same two constants from here, so this is the existing,
@@ -549,6 +550,20 @@ function WatchlistsPage({ onOpenInDashboard, onCompareWatchlist }: WatchlistsPag
               />
             )}
             {addSlot?.error && <DataStatus state="error" message={addSlot.error} />}
+
+            {/* Keyed by the selected watchlist's own id, mirroring the
+                same remount-on-selection convention already used for
+                WatchlistNameForm/WatchlistSecurityList/
+                AddSecurityToWatchlist above -- switching watchlists
+                unmounts the previous instance (cancelling its in-flight
+                fetch via its own effect cleanup) and mounts a fresh one
+                with its own default date range. `selectedWatchlist.securities`
+                is passed through exactly as already-fetched -- no new
+                request, state, or mutation logic lives on this page. */}
+            <WatchlistPerformanceOverview
+              key={`performance-${selectedWatchlist.id}`}
+              members={selectedWatchlist.securities}
+            />
           </>
         )}
       </section>

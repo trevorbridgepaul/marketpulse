@@ -64,7 +64,11 @@ are present) can be opened directly in Compare, both through a
 one-shot navigation handoff that `App.tsx` owns and that resets as
 soon as the user navigates normally again — see Implemented, below,
 and [Application Navigation](docs/architecture.md#application-navigation)
-for the mechanism. Real-time streaming is still planned.
+for the mechanism. A selected watchlist now also shows a Performance
+Overview beneath its membership controls — each current member's own
+observed-window historical return, latest close, and best/worst
+performer across an independently adjustable date range (see
+Implemented, below). Real-time streaming is still planned.
 
 ### Implemented
 
@@ -330,6 +334,44 @@ for the mechanism. Real-time streaming is still planned.
   [Testing Strategy](docs/architecture.md#testing-strategy) for the
   full breakdown, including which parts of this feature were verified
   manually in Chrome rather than by an automated test.
+- A Watchlist Performance Overview
+  (`frontend/src/components/WatchlistPerformanceOverview.tsx`,
+  `frontend/src/lib/watchlistPerformance.ts`,
+  `frontend/src/lib/fetchWatchlistPerformance.ts`): selecting a
+  watchlist on the Watchlists page now shows a Performance Overview
+  beneath its existing membership controls, keyed to that watchlist's
+  id so switching watchlists remounts it fresh with its own default
+  date range; editing the selected watchlist's own membership updates
+  it without remounting. For each of the watchlist's current members,
+  independently: an observed-window historical return (reusing the
+  same close-to-close `computePerformanceMetrics` calculation already
+  used by the dashboard's performance metrics panel, never a new or
+  different calculation), that member's own actual observed start/end
+  dates in the applied range (which can differ from the requested
+  dates), and its latest available historical closing price together
+  with the date it was observed on. A summary across the current
+  members shows positive/negative/unchanged/unavailable counts and the
+  best and worst observed performers, in the watchlist's own existing
+  member order. The same 1M/3M/6M/1Y presets and custom Start/End date
+  controls (`DateRangeControls`) already used by Dashboard/Compare are
+  reused here, entirely independent of whichever range is applied
+  elsewhere in the app. A member with no data in range, only one
+  observation, a computed-price edge case, or a failed request is shown
+  with its own distinct, honest message rather than a fabricated or
+  zero return. Existing "Open in Dashboard" and "Compare securities"
+  handoffs are unaffected by this feature. Controls are keyboard-
+  accessible and wrap onto additional lines at narrow widths like the
+  rest of the page. This is price-based historical analysis only — no
+  live quotes, dividends, position sizing, weights, or portfolio-level
+  returns are computed or implied anywhere in this feature. See
+  [ADR 006](docs/decisions/006-watchlist-observed-window-return-semantics.md)
+  for the observed-window-return decision behind this, and [Watchlist
+  Performance Overview](docs/architecture.md#watchlist-performance-overview)
+  for the full design. Covered by a dedicated share of the project's
+  716 frontend tests (up from 623) — see [Testing
+  Strategy](docs/architecture.md#testing-strategy) for the full
+  breakdown, including the 25 of 25 manual Chrome checks that verified
+  it against real, already-ingested market data.
 - An Alpaca Market Data API client (`backend/app/providers/`): a
   synchronous `httpx`-based client for historical daily stock bars,
   with complete pagination, cycle/max-page safeguards, and bounded
