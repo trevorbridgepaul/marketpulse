@@ -40,6 +40,30 @@ def get_daily_price_bars(
     return session.scalars(statement).all()
 
 
+def get_latest_session_date(session: Session, security_id: int) -> date | None:
+    """The most recent session_date already stored for one security, or
+    None if it has no daily bars at all.
+
+    Answers only "what is the most recent session date currently stored
+    for this security?" -- a single `MAX(session_date)` aggregate, never
+    a full row fetch, so this stays O(1) result rows regardless of how
+    many bars the security actually has. It does not, and cannot, prove
+    that every session between the earliest and this latest date is
+    actually present -- a future incremental-refresh caller must not
+    treat this value as evidence of historical continuity, only as
+    "the latest date already known."
+
+    Never commits, flushes, or rolls back, and never opens a Session of
+    its own -- it only reads from the Session the caller supplies, same
+    as every other read in this module. A database error propagates to
+    the caller unchanged.
+    """
+    statement = select(func.max(DailyPriceBar.session_date)).where(
+        DailyPriceBar.security_id == security_id
+    )
+    return session.scalar(statement)
+
+
 def upsert_daily_price_bar(
     session: Session,
     *,
