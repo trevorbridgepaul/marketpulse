@@ -31,3 +31,7 @@ coverage/
 
 # Logs and temporary files
 *.log
+
+# Local operational runtime state (refresh-job lock file and logs) --
+# never committed, regenerated on each wrapper invocation.
+backend/.runtime/
