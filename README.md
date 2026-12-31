@@ -848,17 +848,158 @@ verification — not an automated CI test, and not something a fresh
 clone or CI run can reproduce without its own Alpaca credentials and
 its own real provider access.
 
+###### Operational Wrapper (run_refresh_job)
+
+`backend/scripts/run_refresh_job.py` is a small, standard-library-only
+wrapper around `refresh-all` above — it adds overlap prevention,
+persistent logging, and reliable subprocess/signal handling, but
+**introduces no ingestion or database logic of its own.** It invokes
+the existing, unmodified `market_data_cli.py refresh-all` as a
+subprocess and nothing else; the wrapper itself never contacts Alpaca
+or PostgreSQL directly.
+
+From `backend/`, with the project's own virtual environment (the
+wrapper requires `backend/.venv/bin/python` to actually exist — it
+never falls back to a bare `python` on your shell's `PATH`):
+
+```bash
+python -m scripts.run_refresh_job --plan-only
+python -m scripts.run_refresh_job --dry-run
+python -m scripts.run_refresh_job --execute
+
+# Optional filtering, composable with any mode:
+python -m scripts.run_refresh_job --plan-only --symbol AAPL
+```
+
+Exactly one of `--plan-only`/`--dry-run`/`--execute` is required —
+omitting all three or supplying more than one is rejected outright by
+the argument parser itself; there is no implicit mode and no path that
+triggers live ingestion by default. Each mode maps directly onto the
+identically-named mode on the underlying `refresh-all` command, with
+no reinterpretation in between. `--symbol` (repeatable) and
+`--include-inactive` are forwarded to the child exactly as given —
+this wrapper never validates, deduplicates, or resolves a symbol
+itself; that responsibility stays entirely inside `market_data_cli.py`.
+
+**The approved-database preflight is still enforced by the child CLI,
+not the wrapper** — the wrapper never connects to PostgreSQL itself;
+every safety check `refresh-all` already performs (including for
+`--plan-only`) runs exactly as before, for every invocation.
+
+Running it creates two small, private, local files on first use:
+`backend/.runtime/refresh_job.lock` and
+`backend/.runtime/logs/refresh_job.log` — **the entire
+`backend/.runtime/` directory is Git-ignored** and never committed.
+
+**Safe operator sequence** (the same order recommended for `refresh-all`
+itself, now through the wrapper):
+
+1. `--plan-only` — read the printed per-security plan.
+2. `--dry-run` — confirm the real provider's fetched/written/unchanged
+   counts look reasonable; nothing is committed.
+3. `--execute` — only after intentionally reviewing that output.
+   **This permanently modifies the configured, approved development
+   database**, exactly as the underlying `refresh-all --execute`
+   already does.
+4. Inspect the recorded results — the wrapper's own log
+   (`backend/.runtime/logs/refresh_job.log`) and/or a direct read-only
+   query or the existing daily-bars API, same as before.
+
+**Day 35's own verification of this wrapper used only `--plan-only`
+and `--dry-run`, against the real database and the real Alpaca API —
+`--execute` was never invoked through the wrapper.** See [Verification
+Evidence](docs/architecture.md#incremental-refresh-and-operational-wrapper-verification-evidence)
+for the complete record of what was, and was not, actually run.
+
+###### Operational Exit Statuses
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The child completed successfully (including a `--plan-only` run with nothing requiring attention, or a run with no eligible securities at all). |
+| `1` | The child CLI itself reported a failure (a `BackfillRequired`/`InconsistentLatestDate` outcome, or an execution failure for at least one security). |
+| `2` | A wrapper-level setup, logging, or internal failure — the child was never even launched. |
+| `75` | Another cooperating wrapper invocation already holds the local lock — refused immediately, without launching anything. |
+| `130` | The wrapper was interrupted by SIGINT. |
+| `143` | The wrapper was interrupted by SIGTERM. |
+
+Any other exit code the child itself reports is forwarded unchanged.
+If the child process is terminated by a signal it never caught itself
+(Python's `subprocess` module reports this as a *negative* return
+code), the wrapper translates it to the standard, shell-compatible
+`128 + signal number` convention rather than ever returning a negative
+number from `sys.exit()`.
+
+These codes are genuinely distinct outcomes worth telling apart when
+reading a log later: **no eligible securities** (`0`, nothing to do)
+is not the same as **a successful plan-only inspection** (`0`, a real
+plan was computed and printed) is not the same as **a completed,
+successful ingestion** (`0`, real writes committed) is not the same as
+**a failed ingestion** (`1`) is not the same as **an invocation refused
+because the lock was already held** (`75`) is not the same as **a
+security whose gap is too large and needs manual backfill**
+(`1`, reported explicitly as `BackfillRequired`, with the earliest
+missing date named). **None of these codes, including `0`, is a
+guarantee of complete historical coverage** — see the existing
+`refresh-all` disclaimer above, which applies identically here.
+
+###### Operational Logs and Locking
+
+- **Log**: `backend/.runtime/logs/refresh_job.log`, rotated via Python's
+  standard-library `RotatingFileHandler` at `maxBytes=2 MiB`,
+  `backupCount=5` — bounded, never unbounded growth.
+- **Lock**: `backend/.runtime/refresh_job.lock` — an empty file used only
+  for its `flock`; **never deleted as part of normal cleanup, on any
+  run, successful or not** — the same file is reused by every future
+  invocation, which is what makes the lock mechanism correct across
+  separate processes.
+- Both the `backend/.runtime/` and `backend/.runtime/logs/` directories
+  are created mode `0700` (owner-only); the lock and log files are
+  created mode `0600` (owner-only) — private by default, not merely by
+  convention.
+- Every log record uses UTC, timezone-aware timestamps; duration is
+  measured with Python's monotonic clock, never wall-clock subtraction.
+- The child's captured stdout and stderr are logged **separately and
+  labeled**, and the full per-security plan/result output
+  `refresh-all` already prints is preserved verbatim — nothing is
+  re-parsed or summarized away. The same output is also echoed to the
+  terminal when run interactively.
+- **If the wrapper cannot initialize its own log file, it refuses to
+  launch the child at all** (fail-closed) — an unattended run is never
+  silently "less visible"; it simply doesn't run.
+- A contended invocation (the lock already held) reports this via
+  **stderr only** — it never opens or writes to the active rotating log
+  file at all, so a losing invocation can never interfere with the
+  winning one's own log rotation.
+- **Captured child output is persisted verbatim and should be treated
+  as sensitive local operational data** — the existing CLI is designed,
+  and tested, never to print a credential, but this wrapper's log is a
+  generic capture of whatever the child actually prints; it is not a
+  redaction layer, and should be handled with the same care as a
+  terminal scrollback, never casually shared.
+
 ###### Local Scheduling (optional, and not installed)
 
-`refresh-all` is not currently scheduled to run automatically anywhere
-in this project. An operator could choose to invoke it periodically
-themselves — for example, via `launchd` on macOS — but no such
-schedule is installed, activated, or configured by this repository.
+**The operational wrapper above is now available — no scheduler of any
+kind is installed, activated, or configured in this repository.**
+Nothing here runs `run_refresh_job`/`refresh-all` automatically. An
+operator who has already verified `--plan-only`/`--dry-run` output by
+hand could choose to automate periodic invocation of the wrapper
+themselves, for example via `launchd` on macOS, as a **separate,
+explicit operational step** this repository does not take for you.
 See [Operational Scheduling](docs/architecture.md#operational-scheduling-not-installed)
 for a concrete, clearly-optional example and the operational details
 (working directory, virtual environment, database availability,
-credential loading, logging, exit status, and the machine needing to
-be awake) a real schedule would need to account for.
+credential loading, logging, exit status, and the machine's sleep/power
+state) a real schedule would need to account for — including the
+correction that `launchd`'s own `StartCalendarInterval` can *coalesce*
+a trigger that was missed while the Mac was asleep and run it shortly
+after wake (it is not identical to a naive scheduler that simply skips
+a missed run outright), though it still cannot run anything at all
+while the machine is fully powered off, and even a wake-triggered run
+still depends on the local PostgreSQL container actually being up by
+the time it fires. **GitHub Actions' hosted runners have no network
+path to a database bound to `127.0.0.1` on a developer's own Mac** —
+nothing in this project's design assumes otherwise.
 
 ### Frontend (React + Vite)
 

@@ -412,10 +412,13 @@ the caller:
 - **No new backend route or database migration** — `refresh-all`
   reads and writes through the exact same repository functions the
   existing CLI and tests already use.
-- **No new dependency, background worker, or scheduler** — see
-  [Operational Scheduling](#operational-scheduling-not-installed)
-  below; nothing in this repository invokes `refresh-all`
-  automatically today.
+- **No new dependency, background worker, or scheduler.** A thin,
+  standard-library-only operational wrapper around `refresh-all` was
+  added later (see [Operational Wrapper](#operational-wrapper-run_refresh_job)
+  below) — it adds process orchestration only, never a worker or
+  scheduler process of its own; see [Operational
+  Scheduling](#operational-scheduling-not-installed) for what remains
+  genuinely not installed regardless.
 - **No frontend change** — the existing `GET
   /api/v1/securities/{symbol}/daily-bars` route and every frontend
   consumer of it are completely unaware of how or when their
@@ -432,12 +435,15 @@ alternatives considered and the trade-offs accepted.
 
 ### Operational Scheduling (not installed)
 
-`refresh-all` is a manually-invoked CLI command today — **no scheduler
-of any kind is installed, activated, or configured in this
-repository**, and nothing here runs it automatically. An operator who
-has already verified `--plan-only`/`--dry-run` output by hand could
-choose to automate periodic invocation themselves, for example with
-`launchd` on macOS. The sketch below is illustrative only — **not
+`refresh-all` (directly, or through the wrapper described in
+[Operational Wrapper](#operational-wrapper-run_refresh_job) below) is
+invoked manually today — **no scheduler of any kind is installed,
+activated, or configured in this repository**, and nothing here runs
+it automatically. An operator who has already verified
+`--plan-only`/`--dry-run` output by hand could choose to automate
+periodic invocation themselves, for example with `launchd` on macOS,
+as a **separate, explicit operational step this repository does not
+take for you.** The sketch below is illustrative only — **not
 installed, not activated** — and is shown to document what a real
 schedule would need to account for, not as a working file to copy in
 as-is:
@@ -447,21 +453,23 @@ as-is:
      A real plist would need its own absolute paths, its own working
      directory, and a decision about whether --dry-run or --execute
      is appropriate for an unattended run (manual review first is
-     strongly preferred; see the README's recommended workflow). -->
+     strongly preferred; see the README's recommended workflow). This
+     example targets the operational wrapper, not market_data_cli.py
+     directly, so overlap prevention and logging apply automatically. -->
 <plist version="1.0">
   <dict>
-    <key>Label</key><string>com.example.marketpulse.refresh-all</string>
+    <key>Label</key><string>com.example.marketpulse.refresh-job</string>
     <key>WorkingDirectory</key><string>/path/to/marketpulse/backend</string>
     <key>ProgramArguments</key>
     <array>
       <string>/path/to/marketpulse/backend/.venv/bin/python</string>
-      <string>-m</string><string>scripts.market_data_cli</string>
-      <string>refresh-all</string><string>--execute</string>
+      <string>-m</string><string>scripts.run_refresh_job</string>
+      <string>--execute</string>
     </array>
     <key>StartCalendarInterval</key>
     <dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
-    <key>StandardOutPath</key><string>/path/to/refresh-all.log</string>
-    <key>StandardErrorPath</key><string>/path/to/refresh-all.log</string>
+    <key>StandardOutPath</key><string>/path/to/launchd-stdout.log</string>
+    <key>StandardErrorPath</key><string>/path/to/launchd-stderr.log</string>
   </dict>
 </plist>
 ```
@@ -472,21 +480,194 @@ A real schedule would need to account for, at minimum:
   equivalent `PYTHONPATH`/`cwd` setup) for `python -m scripts...` to
   resolve.
 - **Virtual environment** — the scheduler must invoke the project's
-  own `.venv` interpreter, not a bare system `python`.
+  own `.venv` interpreter, not a bare system `python`. (If targeting
+  the wrapper, it already verifies this itself and refuses to proceed
+  if `backend/.venv/bin/python` is missing — see Operational Wrapper,
+  below.)
 - **Local PostgreSQL availability** — `launchd` has no awareness of
   whether the `docker compose`-managed PostgreSQL container is
   running; an unreachable database should fail loudly (the existing
-  `_DATABASE_UNREACHABLE_MESSAGE` path), not silently.
+  `_DATABASE_UNREACHABLE_MESSAGE` path), not silently. **Even a
+  correctly wake-triggered run still depends on the container actually
+  being up by the time it fires** — `launchd` itself has no way to wait
+  for or start it.
 - **Environment/credential loading** — `.env` is read relative to the
   repository root (`app/config.py`); a scheduler's own minimal
   environment may not match an interactive shell's.
-- **Logging and nonzero exit status** — `refresh-all`'s own exit code
-  (see Execution, above) is meaningful; a schedule should actually
-  capture and alert on it, not just redirect output to a file nobody
-  reads.
-- **The Mac must be awake** — a plain `launchd` `StartCalendarInterval`
-  does not wake a sleeping machine; a missed run is simply skipped,
-  not queued or retried.
+- **Logging and nonzero exit status** — the exit code (see Execution,
+  above, or the wrapper's own exit-status table in the README) is
+  meaningful; a schedule should actually capture and alert on it, not
+  just redirect output to a file nobody reads. (The wrapper's own
+  private, rotating log — see Operational Wrapper, below — already
+  does the "capture" half of this.)
+- **Sleep and power state, precisely**: a plain `launchd`
+  `StartCalendarInterval` **can coalesce** a trigger that was missed
+  while the Mac was asleep and run it shortly after wake — this is
+  *not* identical to a naive scheduler (like a bare `cron` entry) that
+  simply skips a missed invocation outright. It still **cannot** run
+  anything at all while the machine is fully powered off; a missed run
+  in that case is simply gone, not queued or retried, with nothing in
+  this repository recording that it was ever expected to happen.
+- **GitHub Actions is not an alternative here** — hosted runners have
+  no network path to a database bound to `127.0.0.1` on a developer's
+  own Mac; nothing in this design assumes otherwise.
+
+No Alpaca data-publication-time guarantee is assumed or asserted
+anywhere in this document — see [ADR 007](decisions/007-incremental-market-data-refresh-policy.md)
+and [ADR 008](decisions/008-local-refresh-execution-wrapper.md) for
+what was deliberately deferred rather than guessed at.
+
+## Operational Wrapper (run_refresh_job)
+
+`backend/scripts/run_refresh_job.py` is a thin, Python-standard-library-only
+wrapper around `refresh-all`, added to make repeated, cooperative local
+invocation safer — **it owns no ingestion or persistence logic of its
+own.** The execution flow:
+
+```
+Scheduler (not installed) or a manual invocation
+  → run_refresh_job wrapper
+    → nonblocking local file lock (fcntl.flock, advisory, cooperative)
+      → existing market_data_cli.py refresh-all, unchanged, with the
+        exact mode/symbols/include-inactive flags given
+        → existing approved-database preflight
+        → existing refresh_policy.compute_refresh_range
+        → existing AlpacaBarsClient / ingestion_service.ingest_daily_bars
+        → existing daily_price_bar_repository upserts
+```
+
+and, independently, the operational-results flow:
+
+```
+Child CLI stdout/stderr and exit status
+  → wrapper captures (Popen.communicate(), never a hand-rolled
+    sequential pipe read)
+    → private, rotated local log (backend/.runtime/logs/refresh_job.log)
+    → terminal echo (when run interactively)
+    → wrapper's own exit status (forwarded or wrapper-owned -- see the
+      README's exit-code table)
+```
+
+**The wrapper manages process orchestration only** — argument
+forwarding, a local lock, logging, and subprocess/signal handling.
+**The existing CLI retains all domain logic** (validation, provider
+integration, persistence) completely unchanged; nothing in
+`market_data_cli.py`, `refresh_policy.py`, `backfill_runner.py`, or any
+repository/service file was modified to build this wrapper. Consistent
+with that: **no new database table or migration, no new dependency
+(only Python's own `argparse`/`fcntl`/`subprocess`/`signal`/`logging`
+standard-library modules), no worker/daemon/scheduler process, and no
+new API route or frontend feature** exist anywhere in this wrapper.
+
+### Lock scope and guarantees
+
+- The lock is acquired **before** the wrapper's own log file is ever
+  opened, and held for the **entire** child-subprocess lifetime —
+  spawn, execution, any signal-driven termination, and final reaping —
+  never released early. A losing (contended) invocation never opens
+  the shared log file at all, reporting via stderr only, so it can
+  never interfere with the winning invocation's own log rotation.
+- The lock is **local, advisory, and cooperative** — it only prevents
+  two `run_refresh_job` invocations on *this same machine* from
+  overlapping. It **cannot** block someone from running
+  `market_data_cli.py refresh-all` directly (bypassing the wrapper
+  entirely), and it **cannot** prevent a second host pointed at the
+  same database from running its own ingestion concurrently — nothing
+  about this lock is database-wide or distributed.
+- It therefore **does not guarantee that overlapping data from some
+  other, uncoordinated process cannot race** with a wrapper-protected
+  run. What it *does* guarantee, together with the existing schema, is
+  that such a race is never destructive: **PostgreSQL's own
+  `UNIQUE(security_id, session_date)` constraint and the existing
+  `ON CONFLICT ... DO UPDATE ... WHERE IS DISTINCT FROM` upsert (ADR
+  002) remain the actual source of data integrity** — the lock's job is
+  reducing redundant provider workload between *cooperating* wrapper
+  invocations, not substituting for the database's own guarantees.
+
+### Shutdown and signal behavior
+
+- Both SIGINT and SIGTERM are handled explicitly. An interactive
+  Ctrl-C's SIGINT reaches both the wrapper and its child simultaneously
+  (they deliberately share one process group — no new session is
+  created); the wrapper additionally installs its own `SIGTERM`
+  handler, since Python's default SIGTERM disposition terminates a
+  process immediately with **no** `KeyboardInterrupt`, no `finally`
+  blocks, and no cleanup otherwise.
+- On either signal, the wrapper asks the child to terminate
+  (`SIGTERM` via `Popen.terminate()`), waits a bounded grace period
+  (10 seconds by default) for it to exit and be reaped, and escalates
+  to `SIGKILL` (`Popen.kill()`) only if it hasn't — the exact pattern
+  Python's own `subprocess` documentation recommends for a
+  `TimeoutExpired`. The wrapper's own process does not exit, and the
+  lock is not released, until the child has actually been reaped.
+- **The child CLI (`market_data_cli.py`) currently has no SIGTERM
+  handler of its own.** A wrapper-initiated `terminate()` therefore
+  kills it via Python's default disposition, not the child's own
+  graceful `except KeyboardInterrupt` path (which only ever fires for
+  the child's *own* SIGINT). This is still data-safe, not merely
+  convenient: each security's work happens inside its own short-lived
+  database transaction, and an abruptly dropped connection causes
+  PostgreSQL itself to roll back that one in-flight, uncommitted
+  transaction server-side — at worst, one security's in-progress work
+  is lost, never corrupted or partially committed data.
+- **This is not fully protected against every form of unexpected
+  termination.** A `SIGKILL` sent directly to the wrapper itself (not
+  the child), or a full host power loss, bypasses every signal handler
+  and `finally` block described above, including the lock's own
+  explicit release — ordinary Python cleanup simply cannot run in
+  either case. The lock is still not left permanently stuck (the
+  kernel releases an `flock` the moment the wrapper process's file
+  descriptors close, including on `SIGKILL`), but **the child process
+  itself can be left orphaned and running, untracked, despite the lock
+  itself being released** — a real, named limitation, not something
+  this design claims to solve.
+
+See [ADR 008](decisions/008-local-refresh-execution-wrapper.md) for the
+decision record behind this wrapper, including every alternative
+considered and explicitly not implemented.
+
+### Incremental Refresh and Operational Wrapper: Verification Evidence
+
+**Automated** (part of the project's full automated suite; see Testing
+Strategy, below, for the complete breakdown): 642 backend tests
+passing, including 72 dedicated to `run_refresh_job` (foundation,
+subprocess execution, logging, and signal handling); `ruff check .`
+clean.
+
+**Real, manually-performed `--plan-only` verification** (read-only):
+two real wrapper invocations, exit 0 both times, against all five
+registered securities, computing the correct range from the actual
+stored latest date and the actual current date each time — zero
+Alpaca requests, zero persisted database changes (confirmed by an
+unchanged SHA-256 content fingerprint before and after).
+
+**Real, manually-performed `--dry-run` verification** (real provider,
+rolled-back writes): one real wrapper invocation for AAPL alone, then
+one for the remaining four securities — every security's real Alpaca
+request returned 5 fetched bars, 1 would-be write, 4 unchanged; zero
+committed market-data changes (confirmed, not merely trusted from the
+CLI's own summary, by an unchanged SHA-256 content fingerprint across
+both invocations); the local lock file and its own inode were
+confirmed unchanged and reused throughout; the private log recorded
+every invocation's mode, symbols, ranges, provider results, and exit
+codes with no credential ever present.
+
+**Not verified, explicitly:**
+
+- **No real `--execute` invocation of the wrapper has ever been
+  performed.** Every committed write described elsewhere in this
+  document (the 1,305-bar, five-security state) was produced by
+  `market_data_cli.py refresh-all --execute` directly, during Day 34 —
+  **never** through `run_refresh_job`. Do not read the wrapper's
+  `--dry-run` verification above as evidence that `--execute` through
+  the wrapper has been exercised; it has not.
+- No scheduler of any kind has been activated, so there is no
+  "missed-run recovery" to verify — nothing has ever been scheduled to
+  be missed.
+- No independent, official exchange-trading-calendar completeness
+  check exists or was performed — consistent with every other
+  incremental-refresh verification in this project.
+- No production or cloud deployment of any part of this wrapper exists.
 
 ## Comparison Data Flow
 
@@ -1353,7 +1534,7 @@ user-triggered write.
 
 ## Testing Strategy
 
-- **Backend:** pytest — **570 passing tests in total.** Route-level
+- **Backend:** pytest — **642 passing tests in total.** Route-level
   tests via FastAPI's `TestClient` cover `/health`, the read-only
   `/api/v1/securities` routes, and all seven `/api/v1/watchlists`
   routes — including status codes, validation, nested-response
@@ -1420,6 +1601,44 @@ user-triggered write.
   exchange trading calendar — only that returned/stored dates were
   internally consistent with each other and with ordinary weekend/
   holiday gaps.
+
+  The operational wrapper (see [Operational
+  Wrapper](#operational-wrapper-run_refresh_job) above) brings the
+  suite from 570 to 642 with 72 tests in
+  `backend/tests/test_run_refresh_job.py`: argument parsing and the
+  pure child-argv builder; project-root/interpreter resolution with an
+  injectable anchor; the nonblocking file lock, including symlink
+  rejection, non-contention-error misclassification guards, and a
+  genuine multi-process contention test (a real, separate, inert
+  Python subprocess holding the lock, synchronized by a blocking
+  `readline()` on its own stdout signal, never an arbitrary sleep);
+  `main()`-level tests against fake child processes for every ordinary
+  and signal-interrupted exit-code path, log creation/rotation/
+  permissions, fail-closed log-initialization, and lock-contention
+  reporting; and two tests that spawn a real, inert `python -c
+  "time.sleep(30)"` child and deliver a real `SIGTERM` to the test
+  process itself, confirming the wrapper's own signal handler, the
+  real child's termination and reaping, and the lock's release timing
+  against genuine OS-level behavior — never `market_data_cli.py`,
+  never Alpaca, never PostgreSQL, anywhere in this file. One
+  deliberately disclosed limitation: no test pins down the lock's
+  availability at the *exact* midpoint of the terminate-then-escalate
+  sequence specifically, since reliably hitting that sub-second window
+  without flakiness was judged disproportionate to what the lock's own
+  `with`-block scoping already guarantees structurally.
+
+  **Manual, real-provider verification of the wrapper itself**
+  (distinct from, and layered on top of, `refresh-all`'s own
+  verification above): two real `--plan-only` invocations and two real
+  `--dry-run` invocations (AAPL alone, then the remaining four
+  securities) on 2026-12-31, all through `run_refresh_job`, not
+  `market_data_cli.py` directly — zero persisted changes in every
+  case, confirmed by an unchanged SHA-256 content fingerprint, with
+  the local lock file's own inode and the private rotating log both
+  confirmed correct across all four invocations. **No real `--execute`
+  invocation of the wrapper has been performed** — see [Verification
+  Evidence](#incremental-refresh-and-operational-wrapper-verification-evidence)
+  above for the complete, explicit record of what was and was not run.
 - **Frontend:** Vitest + React Testing Library, testing component
   output against props rather than implementation details — 716
   passing tests in total. The Watchlists feature is covered at every
