@@ -1893,11 +1893,86 @@ user-triggered write.
   cross-browser testing, verification against live/real-time market
   data, or coverage checked against a verified exchange trading
   calendar — none of those were performed or are claimed here.
-- **CI:** the backend job provisions a PostgreSQL service container,
-  creates a dedicated test database, applies the Alembic migration to
-  it, and runs the full backend test suite against it. The frontend
-  job runs independently and in parallel. Both jobs run on every push
-  and pull request targeting `main`.
+- **CI:** three independent jobs, all running on every push and pull
+  request targeting `main`. The backend job provisions a PostgreSQL
+  service container, creates a dedicated test database, applies the
+  Alembic migration to it, and runs the full backend test suite
+  against it. A `Docker (backend image build)` job builds
+  `backend/Dockerfile` on a clean, GitHub-hosted (`amd64`) runner,
+  using a plain `docker build` — it does not push, run, or deploy the
+  resulting image, and requires no registry credentials. The frontend
+  job (oxlint, Vitest, production build) runs independently of both.
+  The Docker build job's actual result on GitHub's hosted runner
+  should be read from a real workflow run; a local build succeeding
+  on this project's own (`arm64`) development machine is evidence the
+  Dockerfile is buildable, not evidence of the separate, `amd64` CI
+  result.
+
+## Containerization and Deployment Path
+
+See [ADR 009](decisions/009-local-backend-containerization-and-verification.md)
+for the full reasoning, alternatives considered, and consequences
+behind the design summarized here. This section distinguishes what
+has actually been built and verified from what remains a future,
+unimplemented conceptual target.
+
+### Backend image (implemented, local only)
+
+- A single-stage `backend/Dockerfile`, `python:3.12-slim`, packaging
+  the existing `app` FastAPI package, `scripts/`, and `alembic/`
+  together as one image — the same codebase, invoked differently,
+  rather than separate images per entry point.
+- Runs as a dedicated non-root user.
+- Starts via a production Uvicorn command with no `--reload`; never
+  runs a migration or ingestion script automatically.
+- No credential is baked into the image; PostgreSQL connection
+  details are supplied as real environment variables at runtime.
+- This image has been built and run locally, including against a
+  real PostgreSQL instance (see below) — it has **not** been
+  published to any registry, deployed anywhere, or exposed publicly.
+
+### Disposable verification environment (implemented, local only)
+
+- `backend/docker-compose.verify.yml` defines a separate
+  `marketpulse-verify` Compose project: the backend image above, plus
+  its own `postgres:16` container.
+- Both services communicate only over an `internal: true` Docker
+  network — no host-published ports for either.
+- PostgreSQL's data directory is mounted on `tmpfs`: nothing persists
+  past the environment's teardown, and there is no volume object for
+  a cleanup step to leave behind.
+- A schema migration (`alembic -x target=dev upgrade head`) is applied
+  only as an explicit, separately authorized command, after a
+  read-only preflight confirms both the resolved configuration and
+  the actual connected server's identity — never as a side effect of
+  container startup.
+- This environment has been exercised end to end against a real,
+  disposable PostgreSQL instance: both migrations applied
+  successfully (final revision `c938ca159e61`), `GET /health`
+  returned `200`, and `GET /api/v1/securities` returned `200` with
+  `{"securities":[]}` against the freshly migrated, never-seeded
+  database — the test that actually proves the request path through
+  FastAPI, SQLAlchemy, Docker's internal DNS, and PostgreSQL, since
+  `/health` alone does not query the database. A simulated database
+  outage produced an HTTP 500 on that same endpoint while the API
+  process itself kept running. The environment was torn down
+  afterward, and the real development PostgreSQL container was
+  confirmed to have remained separate and untouched throughout.
+
+### Production target (future, not implemented)
+
+The longer-term, **not yet implemented**, conceptual direction is a
+same-origin application: the React frontend served at `/`, and the
+FastAPI backend served at `/api/v1/*`, under one origin, with
+PostgreSQL privately reachable only to the backend. As of this phase:
+
+- **No reverse proxy has been implemented** — the exact mechanism
+  that would serve both the frontend and `/api/v1/*` under one origin
+  is deliberately not selected or built yet.
+- **No production hosting provider has been selected.**
+- No public exposure, hosted database, hosted ingestion, scheduler,
+  or authentication/authorization model exists for this target —
+  each remains a separate, unauthorized, future decision.
 
 ## Architectural Boundaries and Tradeoffs
 
