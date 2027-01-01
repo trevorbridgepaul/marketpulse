@@ -57,6 +57,18 @@ jobs:
       - name: Run pytest
         run: pytest
 
+  docker-build:
+    name: Docker (backend image build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: >-
+          docker build
+          --file backend/Dockerfile
+          --tag marketpulse-backend:ci
+          backend/
+
   frontend:
     name: Frontend (Vitest, oxlint, build)
     runs-on: ubuntu-latest

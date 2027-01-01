@@ -399,11 +399,18 @@ Implemented, below). Real-time streaming is still planned.
   dry-run, and normal execution modes — see
   [Historical Market Data Ingestion](#historical-market-data-ingestion)
   below
-- GitHub Actions CI: the backend job provisions a PostgreSQL service,
-  creates a dedicated test database, applies the Alembic migration to
-  it, then runs the full backend test suite against it; the frontend
-  job (oxlint, Vitest, production build) runs independently and in
-  parallel
+- GitHub Actions CI, three independent jobs on every push and pull
+  request targeting `main`: the backend job provisions a PostgreSQL
+  service, creates a dedicated test database, applies the Alembic
+  migration to it, then runs the full backend test suite against it;
+  a `Docker (backend image build)` job builds `backend/Dockerfile`
+  on a clean, GitHub-hosted runner (build only — it does not push,
+  run, or deploy the resulting image); and the frontend job (oxlint,
+  Vitest, production build) runs independently and in parallel with
+  both. The Docker build job's success on GitHub's hosted (amd64)
+  runner should be confirmed from an actual workflow run, not
+  inferred from a local (arm64) build succeeding — those are
+  different platforms.
 
 ### Planned (not yet implemented)
 
@@ -1000,6 +1007,76 @@ still depends on the local PostgreSQL container actually being up by
 the time it fires. **GitHub Actions' hosted runners have no network
 path to a database bound to `127.0.0.1` on a developer's own Mac** —
 nothing in this project's design assumes otherwise.
+
+### Containerization
+
+The backend can be built as a standalone, reproducible-in-structure
+Docker image (`backend/Dockerfile`). Its purpose is portability and a
+packaging artifact to evaluate — **this builds an image locally; it
+does not publish, deploy, or publicly expose anything.**
+
+- Base image: `python:3.12-slim`, matching the Python version CI
+  already validates against.
+- Runs as a dedicated non-root user, never `root`.
+- Starts with a production Uvicorn command
+  (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`) —
+  **no `--reload`.**
+- Does **not** run a database migration or any ingestion script as a
+  side effect of starting; both remain separate, explicit operator
+  actions.
+- Requires PostgreSQL connection details
+  (`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`,
+  `POSTGRES_PASSWORD`, `POSTGRES_DB`) supplied as real environment
+  variables at runtime — the same settings fields `app/config.py`
+  already requires locally, just sourced differently. **No credential
+  is baked into the image**, and no `.env` file is copied or mounted
+  into it.
+- `backend/.dockerignore` keeps the build context free of secrets,
+  the local `.venv`, bytecode/caches, test artifacts, and other local
+  developer files.
+- Dependency resolution is only **partially** reproducible: the base
+  image tag is pinned, but `backend/pyproject.toml` has no lockfile,
+  so exact dependency versions can still float between builds.
+
+Build it locally from the repository root:
+
+```bash
+docker build -f backend/Dockerfile -t marketpulse-backend:local backend/
+```
+
+### Disposable Container Verification
+
+`backend/docker-compose.verify.yml`, together with the operator
+runbook at [`backend/VERIFY_CONTAINER.md`](backend/VERIFY_CONTAINER.md),
+defines a separate, **disposable** environment for verifying the
+backend image against a real PostgreSQL instance — distinct from
+both the real local development database and from CI. See that
+runbook for the full, exact command sequence; this section only
+summarizes why it's shaped the way it is.
+
+- A dedicated `marketpulse-verify` Compose project, isolated from the
+  real development project's containers, network, and volume.
+- Its own `postgres:16` instance, with disposable credentials and
+  database name, reachable only on an `internal: true` Docker
+  network — no host-published ports for either service.
+- Database storage on `tmpfs` — nothing persists past the
+  environment's teardown.
+- A migration is only ever applied as an explicit, separately
+  authorized command, after a read-only preflight that prints and
+  confirms the resolved configuration and the actual connected
+  server's identity — never automatically.
+- `GET /health` is deliberately **not** treated as proof of database
+  connectivity — it never queries the database, so it would respond
+  successfully even with PostgreSQL unreachable. `GET
+  /api/v1/securities` was used as the real smoke test instead,
+  because it is the endpoint that actually exercises FastAPI's
+  router, SQLAlchemy, Docker's internal DNS, and the disposable
+  PostgreSQL connection together.
+- This environment is local and temporary by design — it exists to
+  verify the image, not to run anywhere continuously. Every
+  verification session ends with a scoped `docker compose ... down`
+  and a confirmation that the real development PostgreSQL container
+  was left running and unaffected throughout.
 
 ### Frontend (React + Vite)
 

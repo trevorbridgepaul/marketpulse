@@ -1,0 +1,46 @@
+# Environment variables and secrets -- never baked into the image
+.env
+.env.*
+!.env.example
+
+# Python virtual environment -- never reused inside the (Linux) container
+.venv/
+
+# Local operational runtime state (refresh-job lock file and logs)
+.runtime/
+
+# Python bytecode and caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Test and coverage artifacts
+tests/
+.coverage
+htmlcov/
+coverage/
+
+# Editor and operating system
+.DS_Store
+.idea/
+.vscode/
+
+# Git metadata
+.git/
+.gitignore
+
+# Personal Claude Code files
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+LEARNING_LOG.md
+
+# Database dumps/backups
+*.sqlite3
+*.dump
+*.sql
+
+# Logs
+*.log

@@ -1,0 +1,44 @@
+# Disposable backend integration-verification environment.
+# Always invoke with:
+# docker compose -p marketpulse-verify -f backend/docker-compose.verify.yml <command>
+#
+# This environment is local, isolated and disposable. It must never be
+# pointed at, or connected to, the real development PostgreSQL container
+# or named volume defined in the root docker-compose.yml.
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: marketpulse_verify_user
+      POSTGRES_PASSWORD: marketpulse_verify_password
+      POSTGRES_DB: marketpulse_verify
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks:
+      - verify_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marketpulse_verify_user -d marketpulse_verify"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: marketpulse_verify_user
+      POSTGRES_PASSWORD: marketpulse_verify_password
+      POSTGRES_DB: marketpulse_verify
+    networks:
+      - verify_internal
+
+networks:
+  verify_internal:
+    internal: true
